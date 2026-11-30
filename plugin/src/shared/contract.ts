@@ -42,11 +42,13 @@ export type ActionName =
   | 'resume_now'
   | 'rotate_now'
   | 'repair_everything'
+  | 'apply_fix'
   | 'restart_lane'
   | 'warp_launch'
   | 'clear_blacklist'
   | 'copy_diagnostics'
   | 'auto_resume'
+  | 'auto_repair'
   | 'auto_rotate'
   | 'strict'
   | 'verbose_logs'
@@ -62,6 +64,7 @@ export interface Issue {
   id: string
   level: IssueLevel
   title: string
+  /** `null` when the reader must act outside the product. */
   fix: FixId | null
   fix_label: string
 }
@@ -75,6 +78,7 @@ export interface Rotation {
 }
 
 export interface ProbeState {
+  /** The instant the probe itself was issued, never the last success. */
   time: string | null
   result: ProbeResult
   latency_ms: number | null
@@ -84,6 +88,24 @@ export interface ProbeState {
 export interface Listeners {
   proxy: string
   control: string
+}
+
+export interface ResumeState {
+  /** Sessions known to have been walled and not yet confirmed resumed. */
+  pending: number
+  last_at: string | null
+  /** `false` when no supported channel exists to continue a chat. */
+  available: boolean
+}
+
+/** The five panel toggles plus the interval, stored in `settings.json`. */
+export interface SettingsView {
+  auto_resume: boolean
+  auto_repair: boolean
+  auto_rotate: boolean
+  auto_rotate_seconds: number
+  strict: boolean
+  verbose_logs: boolean
 }
 
 export interface Health {
@@ -99,7 +121,17 @@ export interface Health {
   last_success: string | null
   failures: number
   rotation: Rotation
+  /** Rotations that reached `fresh` since this process started. */
+  rotation_count: number
   wall_pause_until: string | null
+  /** Live tunnelled connections through `41987`. */
+  tunnels: number
+  /** `/64` entries skipped for the rest of the UTC day. */
+  blacklist_size: number
+  resume: ResumeState
+  /** Resolved `warp-cli.exe`, or `""` when none was found. */
+  warp_cli: string
+  settings: SettingsView
   issues: Issue[]
 }
 
@@ -129,9 +161,12 @@ export interface ControlReply {
   mode?: Mode
   diagnostics?: string
   auto_resume?: ToggleReply
+  auto_repair?: ToggleReply
   auto_rotate?: AutoRotateReply
   strict?: ToggleReply
   verbose_logs?: ToggleReply
+  fix?: FixId
+  fix_result?: 'ok' | 'skipped' | 'failed'
 }
 
 export type FixOutcomeResult = 'ok' | 'skipped' | 'failed'
@@ -163,6 +198,7 @@ export interface StateFile {
   listen: Listeners
   last_probe: ProbeState
   rotation: Rotation
+  rotation_count: number
   wall_pause_until: string | null
 }
 
@@ -192,11 +228,13 @@ export const ACTION_NAMES = [
   'resume_now',
   'rotate_now',
   'repair_everything',
+  'apply_fix',
   'restart_lane',
   'warp_launch',
   'clear_blacklist',
   'copy_diagnostics',
   'auto_resume',
+  'auto_repair',
   'auto_rotate',
   'strict',
   'verbose_logs',

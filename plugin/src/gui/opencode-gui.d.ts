@@ -1,10 +1,13 @@
 declare module '@opencode/plugin/gui' {
   export const Plugin: {
-    define<T extends { setup?: unknown } | { main?: unknown }>(plugin: T): T
+    define<T extends { setup?: unknown; main?: unknown }>(plugin: T): T
   }
 
   export const Panel: unknown
   export const ComposerPill: unknown
+  export const Command: unknown
+  export const Slot: unknown
+  export const TitlebarItem: unknown
 
   export const Ipc: {
     define<T extends { id: string }>(spec: T): T

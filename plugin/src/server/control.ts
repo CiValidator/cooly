@@ -10,6 +10,7 @@ import type { LaneController } from './actions'
 import { dispatch } from './actions'
 
 export interface ControlHandle {
+  readonly port: number
   listen(): Promise<void>
   close(): Promise<void>
 }
@@ -177,6 +178,15 @@ export function createControl(options: ControlOptions): ControlHandle {
       return
     }
 
+    if (path === '/log') {
+      if (method !== 'GET') {
+        send(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      send(res, 200, { log: lane.laneLog() })
+      return
+    }
+
     if (path === '/control') {
       if (method !== 'POST') {
         send(res, 405, { error: 'method_not_allowed' })
@@ -284,15 +294,21 @@ export function createControl(options: ControlOptions): ControlHandle {
 
   let listening = false
   let closing: Promise<void> | null = null
+  let boundPort = CONTROL_PORT
 
   return {
+    get port(): number {
+      return boundPort
+    },
     listen: (): Promise<void> => {
       if (listening) return Promise.resolve()
       return new Promise((resolve, reject) => {
         const onListening = (): void => {
           listening = true
           server.removeListener('error', onError)
-          log.info('control', `listening on 127.0.0.1:${CONTROL_PORT} version ${options.version}`)
+          const address = server.address()
+          if (address !== null && typeof address === 'object') boundPort = address.port
+          log.info('control', `listening on 127.0.0.1:${boundPort} version ${options.version}`)
           resolve()
         }
         const onError = (error: Error): void => {

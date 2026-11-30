@@ -16,7 +16,7 @@ const cooly = {
   id: 'cooly',
   setup(ctx: unknown): void {
     const c = ctx as ServerContext | undefined
-    void startLane().catch(err => {
+    void startLane(ctx).catch(err => {
       // Fail-open, not fail-closed: a lane that cannot start must not leave a
       // dead proxy in the environment.
       clearLaneEnv()

@@ -936,3 +936,91 @@ actions it would take. `git status --short` lists only intended changes.
 
 **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 
+## R15. The later fixes and the extraction
+
+Additive. R0 to R14 stay as written; this section records what changed after
+them, and why some of the old tree's ideas were not adopted.
+
+### Defects fixed
+
+- `strict` is enforced in the process that dials: while it is on, provider hosts
+  leave `NO_PROXY`, the listener routes them to the `warp` path, and that path
+  answers `503` until WARP reports `connected`. The environment and the proxy
+  route are derived from one list, so they cannot disagree.
+- `mode` and routing agree. In `bypass` every connection is labelled and counted
+  as direct, and the tunnel counter no longer credits traffic to a stopped lane.
+- `state: "bypass"` is what `stop_lane`, a failed bind, and a failed auto-repair
+  report, because the reply reads the state after the change.
+- `repair_warp` now disconnects and reconnects a tunnel that is not connected;
+  `rebind_port` closes and rebinds the listener; `refresh_config` re-reads
+  `opencode.json` and re-asserts `NO_PROXY` without dropping the listener.
+- `last_probe.time` is the instant the probe was issued, not the last success.
+- `listen` in `/health` and `state.json` is read from the bound socket, so a
+  reader never assumes a port.
+- `auto_resume` gates only the resume of walled chats. A wall rotation is never
+  held because resume is off.
+- `restart_lane` always re-opens the control listener, even when the proxy bind
+  failed, so the panel can still ask for help.
+- A rotation whose disconnect is not confirmed reconnects instead of leaving the
+  machine down.
+- The settings count is five toggles plus the interval, not four.
+- `apply_fix` answers with `fix` and `fix_result`, and the panel has one button
+  per issue.
+- The plugin appends `changes.md` start/end pairs for the effects it owns.
+- `warp-cli` status is classified from the JSON boolean when the build answers
+  with JSON, and the plain call is retried as `--json status` only when the text
+  cannot be classified.
+
+### Extracted from the old trees
+
+- Rotation is a ladder: `tunnel rotate-keys`, disconnect, reconnect, then read
+  the egress `/64` back through the trace endpoint, up to three attempts, and
+  never accept a `/64` already in `avoid` (the day's blacklist plus the prefix
+  in use before the attempt).
+- The blacklist is populated: the previous `/64` is added after a confirmed
+  fresh one, capped at 64, and cleared at 00:00 UTC or by the panel.
+- Nineteen wall phrases, checked in log text as well as status codes, so a wall
+  inside a `200` body is not invisible. `402` and `429` are walls by status;
+  `401` never is.
+- Rotation gating: a manual rotation always runs; wall and timer rotations hold
+  while a wall pause is active, during the 180 s failure cooldown, and within
+  15 s of the last rotation. A wall that survives two fresh blocks pauses for
+  15 min; three pauses until the UTC day rolls over.
+- Rotation defers for 20 s while the host log is being written, capped at 5 min.
+- `repair_warp` waits up to 60 s for the live tunnel count to fall before it
+  drops sockets. The count is every upstream socket through `41987`, because in
+  `tun` mode every one of them egresses through WARP.
+- `warp-cli.exe` is discovered from `WARP_CLI`, then `PATH`, then the two
+  Program Files locations, once per process.
+- Chats can be continued in-process through the host client's
+  `session.prompt` when the plugin context exposes it; otherwise `resume_now`
+  reports `available: false` and the panel offers no false promise.
+- The panel reads the lane log, parses typed durations (`2m 3s`, `90`, `1:30`),
+  shows five toggles and hints, and drives `apply_fix` per issue.
+- A command palette entry repairs the lane, rotates it, and switches direct or
+  lane; a `session.header` slot shows one line without opening the panel.
+
+### Deliberately not adopted
+
+- Pinned egress and an edge address pool. They belong to WARP's proxy mode, and
+  only `tun` is used; the proxy here is a plain CONNECT relay over the machine's
+  routed tunnel.
+- `warp-cli registration delete`, `warp-cli mode`, proxy port switching, scope
+  switching, the `netsh` firewall rule, scheduled tasks, `HKCU\...\Run`, PATH
+  writes, `service.json` writes, `opencode.json` writes, asar branding,
+  `drafts.sqlite` edits, account switching, Tor, relays and package-manager
+  bootstrap. None of them is needed for this shape, and several are destructive.
+- A separate proxy process or service. The lane is the plugin, in the process
+  that makes the requests.
+
+### One audit mechanism
+
+`changes.md` writers in Go, PowerShell and TypeScript take `changes.lock` with an
+exclusive create, wait at most 2 s, and treat a lock older than 10 s as
+abandoned. The Windows named mutex was not reachable from the plugin without a
+native addon, so the one primitive all three runtimes share replaced it; the
+field set and the 1 MB rotation are unchanged. `docs/PROTOCOL.md` section 16 and
+the `changes.md` template say the same thing.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+

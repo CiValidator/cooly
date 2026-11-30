@@ -36,8 +36,9 @@ The `location` values are the strings to search on the internet: for example
   because its actions are removals and were already reported by the components
   that made them, or happened while no component was alive to log them. The
   entry names the batch and the state before and after.
-- One entry is one line, appended under the mutex `Local\cooly-changes`, so
-  concurrent writers never interleave half a line.
+- One entry is one line, appended under the lock file `changes.lock` beside the
+  log, taken with an exclusive create, so concurrent writers never interleave
+  half a line. A lock older than 10 s is treated as abandoned.
 - Rotate at 1 MB: the file is renamed to `changes-<timestamp>.md` in the same
   folder and a new one starts. Rotation never deletes anything.
 - Only effects are logged, not intentions: a file copied outside the product

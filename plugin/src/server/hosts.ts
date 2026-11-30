@@ -2,15 +2,19 @@
 
 import { readFileSync } from 'node:fs'
 
-const BUILTIN_PROVIDER_HOSTS: readonly string[] = ['api.tokenrouter.com']
-const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '41987', '41988']
-
-export const OPENCODE_HOSTS: string[] = [
+// Provider and OpenCode hosts are kept out of the listener by default, so a
+// provider request can never depend on the lane. Strict removes them from this
+// list on purpose, which is what lets the gate refuse instead.
+const BUILTIN_PROVIDER_HOSTS: readonly string[] = [
+  'api.tokenrouter.com',
+  'www.cloudflare.com',
+  'cloudflare.com',
   'opencode.ai',
   'api.opencode.ai',
   'zen.opencode.ai',
   'models.opencode.ai',
 ]
+const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '41987', '41988']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -183,8 +187,4 @@ export function isBypassHost(list: string[]): (host: string) => boolean {
     }
     return false
   }
-}
-
-export function opencodeHosts(): string[] {
-  return [...OPENCODE_HOSTS]
 }

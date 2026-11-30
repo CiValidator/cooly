@@ -3,22 +3,28 @@
 import type {
   ActionName,
   ControlReply,
+  FixId,
   Health,
   RepairReply,
 } from '../shared/contract'
+import { ACTION_NAMES, FIX_IDS } from '../shared/contract'
 
 /** The lane implements exactly these; HTTP and body rules stay in this file. */
 export interface LaneController {
   health(): Health
   diagnostics(): string
+  /** The tail of `lane.log`, for the panel's read-only viewer. */
+  laneLog(): string
   stopLane(): ControlReply
   resumeNow(): ControlReply
   rotateNow(): ControlReply
   repairEverything(): Promise<RepairReply>
+  applyFix(fix: FixId): Promise<boolean>
   restartLane(): ControlReply
   warpLaunch(): Promise<ControlReply>
   clearBlacklist(): ControlReply
   setAutoResume(on: boolean): ControlReply
+  setAutoRepair(on: boolean): ControlReply
   setAutoRotate(on: boolean, seconds?: number): ControlReply
   setStrict(on: boolean): ControlReply
   setVerbose(on: boolean): ControlReply
@@ -32,32 +38,19 @@ export interface DispatchResult {
   reply: DispatchReply
 }
 
-const ACTION_NAMES: readonly ActionName[] = [
-  'stop_lane',
-  'resume_now',
-  'rotate_now',
-  'repair_everything',
-  'restart_lane',
-  'warp_launch',
-  'clear_blacklist',
-  'copy_diagnostics',
-  'auto_resume',
-  'auto_rotate',
-  'strict',
-  'verbose_logs',
-]
-
 /** Sibling fields that each action accepts, beyond `action` itself. */
 const ARG_FIELDS: Record<ActionName, readonly string[]> = {
   stop_lane: [],
   resume_now: [],
   rotate_now: [],
   repair_everything: [],
+  apply_fix: ['fix'],
   restart_lane: [],
   warp_launch: [],
   clear_blacklist: [],
   copy_diagnostics: [],
   auto_resume: ['on'],
+  auto_repair: ['on'],
   auto_rotate: ['on', 'seconds'],
   strict: ['on'],
   verbose_logs: ['on'],
@@ -66,8 +59,20 @@ const ARG_FIELDS: Record<ActionName, readonly string[]> = {
 /** Work that outlives the reply, so an accepted call is `202`, not `200`. */
 const ASYNC_ACTIONS: readonly ActionName[] = ['rotate_now', 'restart_lane', 'warp_launch']
 
+const TOGGLES: readonly ActionName[] = [
+  'auto_resume',
+  'auto_repair',
+  'auto_rotate',
+  'strict',
+  'verbose_logs',
+]
+
 function isActionName(value: unknown): value is ActionName {
   return typeof value === 'string' && ACTION_NAMES.some((name) => name === value)
+}
+
+function isFixId(value: unknown): value is FixId {
+  return typeof value === 'string' && FIX_IDS.some((name) => name === value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,7 +119,7 @@ export async function dispatch(
   }
 
   let on: boolean | undefined
-  if (action === 'auto_resume' || action === 'auto_rotate' || action === 'strict' || action === 'verbose_logs') {
+  if (TOGGLES.some((name) => name === action)) {
     const value = body['on']
     if (typeof value !== 'boolean') {
       return badRequest(value === undefined ? 'on is required' : 'on must be a boolean')
@@ -131,9 +136,16 @@ export async function dispatch(
     seconds = value
   }
 
+  let fix: FixId | undefined
+  if (action === 'apply_fix') {
+    const value = body['fix']
+    if (!isFixId(value)) return badRequest('fix must be one of the declared fix ids')
+    fix = value
+  }
+
   const health = lane.health()
   if (health.state === 'stopping') return busy('lane is stopping')
-  if ((action === 'rotate_now' || action === 'resume_now') && health.rotation.state !== 'idle') {
+  if ((action === 'rotate_now' || action === 'resume_now') && health.rotation.state === 'connecting') {
     return busy('rotation in progress')
   }
 
@@ -167,8 +179,41 @@ export async function dispatch(
       }
       return { status: 200, reply }
     }
+    case 'apply_fix': {
+      if (fix === undefined) return badRequest('fix is required')
+      const state = lane.health().state
+      try {
+        const ok = await lane.applyFix(fix)
+        return {
+          status: 200,
+          reply: {
+            action,
+            accepted: ok,
+            state,
+            message: ok ? `${fix} applied` : `${fix} did not take effect`,
+            fix,
+            fix_result: ok ? 'ok' : 'skipped',
+          },
+        }
+      } catch (error) {
+        return {
+          status: 200,
+          reply: {
+            action,
+            accepted: false,
+            state,
+            message: `${fix} failed`,
+            fix,
+            fix_result: 'failed',
+            detail: error instanceof Error ? error.message : String(error),
+          },
+        }
+      }
+    }
     case 'auto_resume':
       return { status: 200, reply: lane.setAutoResume(on === true) }
+    case 'auto_repair':
+      return { status: 200, reply: lane.setAutoRepair(on === true) }
     case 'auto_rotate':
       return {
         status: 200,

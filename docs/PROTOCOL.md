@@ -113,8 +113,16 @@ working lane and a direct start that cannot bind changes nothing.
 
 `NO_PROXY` always contains `127.0.0.1`, `localhost`, `::1`, every provider host
 derived from `opencode.json` (`providers.*.settings.baseURL` and the built-in
-`api.tokenrouter.com`), and `41987`, `41988`. Provider traffic therefore never
+`api.tokenrouter.com`, `opencode.ai`, `api.opencode.ai`, `zen.opencode.ai` and
+`models.opencode.ai`), and `41987`, `41988`. Provider traffic therefore never
 enters the proxy. That is a routing rule, not a preference.
+
+The one exception is `strict`, which is off by default. While it is on, the
+plugin removes the provider hosts from `NO_PROXY` and uses the same list for its
+own route choice, so provider traffic reaches the listener and can be refused
+with `503` while WARP does not report `connected`. The listener never becomes the
+route provider traffic depends on: a refusal is the worst outcome, and turning
+`strict` off restores the direct route immediately.
 
 The embedded browser panes inside the desktop app set their own per-tab
 `fixed_servers` proxy and are outside this contract. The Chromium renderer and
@@ -176,7 +184,20 @@ Reply `200`:
     "result": null,
     "cooldown_until": null
   },
+  "rotation_count": 0,
   "wall_pause_until": null,
+  "tunnels": 0,
+  "blacklist_size": 0,
+  "resume": { "pending": 0, "last_at": null, "available": true },
+  "warp_cli": "C:\\Program Files\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+  "settings": {
+    "auto_resume": true,
+    "auto_repair": true,
+    "auto_rotate": false,
+    "auto_rotate_seconds": 3600,
+    "strict": false,
+    "verbose_logs": false
+  },
   "issues": []
 }
 ```
@@ -201,6 +222,17 @@ Field meaning:
   `verifying`. `rotation.result` is `fresh`, `reused`, `down`, `unreachable` or
   `null`. `cooldown_until` is set for 180 s after a failed rotation.
 - `wall_pause_until` is the 00:00 UTC boundary the guard is paused to, or `null`.
+- `rotation_count` is how many rotations reached `fresh` since this process
+  started. `tunnels` is the number of upstream sockets currently open through
+  `41987`, whichever route label they carry, because in `tun` mode every one of
+  them egresses through WARP. `blacklist_size` is the number of `/64` values
+  skipped for the rest of the UTC day.
+- `resume.pending` is the number of chats recorded as walled and not yet
+  continued; `resume.last_at` is the last attempt, and `resume.available` is
+  `false` when the host context exposes no supported way to continue a session.
+- `warp_cli` is the resolved client path, or `""` when none was found.
+- `settings` is the effective `settings.json` content, so the panel does not need
+  a second read to draw its toggles.
 - `issues` is the health list and is always an array, empty when healthy. Each
   element is:
 
@@ -300,7 +332,9 @@ lane's state after the call. Action-specific fields are listed in the table.
 | `warp_launch` | none | Starts the WARP app through one fixed path, with no user input and no shell. Polling `/warp` is the caller's job. |
 | `clear_blacklist` | none | Clears the day-scoped `/64` blacklist. |
 | `copy_diagnostics` | none | Returns `diagnostics`, a JSON string. The panel copies it; the plugin never touches the clipboard. |
+| `apply_fix` | `fix: string` | Runs exactly one of the health fix ids and answers with `fix` and `fix_result` (`ok`, `skipped` or `failed`). |
 | `auto_resume` | `on: bool` | Persists the toggle and echoes the effective value. |
+| `auto_repair` | `on: bool` | Persists the toggle and echoes the effective value. |
 | `auto_rotate` | `on: bool`, `seconds: int` | Persists the toggle and interval; `seconds` is required when `on` is `true`. |
 | `strict` | `on: bool` | Strict per-host bypass. It may refuse an OpenCode request; it can never make provider access depend on the lane. |
 | `verbose_logs` | `on: bool` | Persists the toggle; takes effect on the next line written. |
@@ -339,6 +373,16 @@ The plugin may refuse an action it cannot honour. A refusal is a `200` with
 action is valid but not possible right now for a reason other than busy. It is
 never a silent no-op and never an optimistic success: the panel renders the
 reply as received and refreshes health afterwards.
+
+`GET /log` is the read-only companion the panel needs for its log viewer. It is
+safe, idempotent, takes no arguments, and answers `200`:
+
+```json
+{ "log": "2026-12-01T01:02:03.004Z INFO lane ..." }
+```
+
+`log` is at most the last 8 KiB of `lane.log`, so the reply stays small. `405`
+is the answer to any other method.
 
 ## 8. `POST /repair`
 
@@ -426,10 +470,12 @@ A stale file that says `running` with no listener is exactly the failure the old
 lane left behind, so no reader may treat this file as proof that the lane is
 alive. Only `/health` is proof.
 
-`settings.json` sits beside it and holds the four toggles that section 7 says
-persist: `auto_resume`, `auto_rotate`, `auto_rotate_seconds`, `strict`,
-`verbose_logs`. It is written atomically in the same way, is read at activation
-with the documented defaults on any error, and is not part of `/health`.
+`settings.json` sits beside it and holds the five toggles that section 7 says
+persist plus the interval: `auto_resume`, `auto_repair`, `auto_rotate`,
+`auto_rotate_seconds`, `strict`, `verbose_logs`. It is written atomically in the
+same way and is read at activation with the documented defaults on any error.
+The effective values also appear in `/health.settings`, which is what the panel
+reads; the file is the durable copy, not a second source of truth.
 
 ## 10. `journal.json`
 
@@ -668,9 +714,12 @@ One entry per line, JSON, the ten fields in this order every time:
 A `start` with no matching `end` is the fingerprint of a machine that died during
 that change, so the pairs are what makes the file usable after a crash.
 
-Writers take `Local\cooly-changes` around each append, so two processes never
-interleave a line. At 1 MB the file is renamed to `changes-<UTC>.md` and a fresh
-one starts; rotations are never deleted by the product.
+Writers take `changes.lock` beside the file with an exclusive create, waiting at
+most 2 s; a lock older than 10 s is treated as abandoned and removed, so a crash
+cannot wedge the log. The launcher, the plugin and the installer all use that one
+file, so two processes never interleave a line. At 1 MB the file is renamed to
+`changes-<UTC>.md` and a fresh one starts; rotations are never deleted by the
+product.
 
 `reset.ps1` copies the file to `%LOCALAPPDATA%\cooly-history\` before deleting the
 product folder, and `-KeepLogs` keeps it in place instead.

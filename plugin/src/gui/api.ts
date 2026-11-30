@@ -1,8 +1,9 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { readFileSync } from 'node:fs'
+import { CONTROL_PORT } from '../shared/contract'
 import { tokenPath } from '../shared/paths'
 
-const BASE = 'http://127.0.0.1:41988'
+const BASE = `http://127.0.0.1:${CONTROL_PORT}`
 const TIMEOUT_MS = 3000
 
 export interface CallResult {

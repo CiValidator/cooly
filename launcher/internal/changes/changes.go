@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/CiValidator/cooly/internal/logging"
-	"github.com/CiValidator/cooly/internal/win"
 )
 
 const (
 	fileName   = "changes.md"
-	mutexName  = `Local\cooly-changes`
+	lockFile   = "changes.lock"
 	lockWait   = 2 * time.Second
+	lockStale  = 10 * time.Second
 	lockPoll   = 25 * time.Millisecond
 	rotateSize = 1 << 20
 	maxStarts  = 64
@@ -167,16 +167,21 @@ func (l *Log) append(e entry) {
 	}
 }
 
-// lock takes Local\cooly-changes for one append, waiting at most lockWait.
+// lock takes dir/changes.lock for one append, waiting at most lockWait. An
+// exclusive create is the one primitive the launcher, the plugin and the
+// installer all have, so it is the shared mutex.
 func (l *Log) lock() (func(), bool) {
+	path := filepath.Join(l.dir, lockFile)
 	deadline := time.Now().Add(lockWait)
 	for {
-		release, busy, err := win.Acquire(mutexName)
-		if err == nil && !busy {
-			return release, true
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { os.Remove(path) }, true
 		}
-		if release != nil {
-			release()
+		if st, statErr := os.Stat(path); statErr == nil && time.Since(st.ModTime()) > lockStale {
+			os.Remove(path)
+			continue
 		}
 		if !time.Now().Before(deadline) {
 			return func() {}, false

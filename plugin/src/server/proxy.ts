@@ -17,12 +17,18 @@ const ESTABLISHED = 'HTTP/1.1 200 Connection Established\r\n\r\n'
 
 export interface ProxyOptions {
   log: Logger
+  /** `bypass` means every connection is direct, whatever the host list says. */
+  mode?(): 'lane' | 'bypass'
   isBypass(host: string): boolean
+  /** Non-empty means refuse this `warp` route with `503` instead of dialling. */
+  gate?(): string | null
   onRoute?(host: string, route: 'warp' | 'direct', status: number, ms: number): void
 }
 
 export interface ProxyHandle {
   readonly port: number
+  /** Live upstream sockets through this listener, whichever route they took. */
+  tunnels(): number
   listen(): Promise<void>
   close(): Promise<void>
 }
@@ -62,7 +68,7 @@ function withPort(host: string, port: number): string {
 
 function respond(socket: Socket, status: number, body: string): void {
   if (socket.destroyed) return
-  const reason = status === 400 ? 'Bad Request' : status === 502 ? 'Bad Gateway' : 'OK'
+  const reason = status === 400 ? 'Bad Request' : status === 502 ? 'Bad Gateway' : status === 503 ? 'Service Unavailable' : 'OK'
   const payload = Buffer.from(body, 'utf8')
   const head = [
     `HTTP/1.1 ${status} ${reason}`,
@@ -74,6 +80,25 @@ function respond(socket: Socket, status: number, body: string): void {
   ].join('\r\n')
   try {
     socket.end(`${head}${body}`)
+  } catch {
+    destroy(socket)
+  }
+}
+
+/** A `CONNECT` refusal is a status line, not a JSON body. */
+function respondRefused(socket: Socket, status: number, message: string): void {
+  if (socket.destroyed) return
+  const payload = Buffer.from(`${message}\n`, 'utf8')
+  const head = [
+    `HTTP/1.1 ${status} Service Unavailable`,
+    'Content-Type: text/plain; charset=utf-8',
+    `Content-Length: ${payload.length}`,
+    'Connection: close',
+    '',
+    '',
+  ].join('\r\n')
+  try {
+    socket.end(`${head}${message}\n`)
   } catch {
     destroy(socket)
   }
@@ -139,6 +164,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
   const server = createServer()
   let listening = false
   let closed = false
+  let activeTunnels = 0
 
   const warn = (message: string): void => {
     try {
@@ -158,6 +184,9 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
 
   const routeFor = (host: string): Route => {
     try {
+      // In bypass the listener still accepts work, but nothing is attributed to
+      // the tunnel: the process dials the machine's own default route.
+      if (options.mode?.() === 'bypass') return 'direct'
       return options.isBypass(host) ? 'direct' : 'warp'
     } catch {
       return 'warp'
@@ -179,6 +208,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     let finished = false
     let sawData = false
     let reported = false
+    let counted = false
 
     const report = (status: number): void => {
       if (reported) return
@@ -193,6 +223,23 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     const clear = (): void => {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+    }
+
+    if (route === 'warp') {
+      let blocked: string | null = null
+      try {
+        blocked = options.gate?.() ?? null
+      } catch {
+        blocked = null
+      }
+      if (blocked !== null) {
+        warn(`refused ${authority} ${oneLine(blocked)}`)
+        report(503)
+        if (isConnect) respondRefused(client, 503, `cooly: ${blocked}`)
+        else respond(client, 503, JSON.stringify({ error: 'lane_unavailable', detail: blocked }))
+        clear()
+        return
+      }
     }
 
     const later = (where: string, fn: () => void, ms: number): void => {
@@ -212,6 +259,10 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       if (finished) return
       finished = true
       clear()
+      if (counted) {
+        counted = false
+        activeTunnels = Math.max(0, activeTunnels - 1)
+      }
       destroy(upstream)
     }
 
@@ -293,6 +344,10 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
           if (!finished) fail(error)
         })
         onReady(sock)
+        // In tun mode every upstream socket egresses through WARP, whether the
+        // route is labelled warp or direct; the count is traffic through here.
+        counted = true
+        activeTunnels++
         if (isConnect) report(200)
       } catch (error) {
         fail(error)
@@ -412,8 +467,14 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     }
   })
 
+  let boundPort = PROXY_PORT
   const handle: ProxyHandle = {
-    port: PROXY_PORT,
+    get port(): number {
+      return boundPort
+    },
+    tunnels(): number {
+      return activeTunnels
+    },
     listen(): Promise<void> {
       if (closed) return Promise.reject(new Error('proxy is closed'))
       if (listening) return Promise.resolve()
@@ -425,6 +486,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         const onListening = (): void => {
           server.removeListener('error', onError)
           listening = true
+          const address = server.address()
+          if (address !== null && typeof address === 'object') boundPort = address.port
           server.on('error', (error: Error) => fault('listener', error))
           resolve()
         }

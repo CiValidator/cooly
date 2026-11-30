@@ -63,15 +63,32 @@ function Add-Change([string]$id, [string]$phase, [string]$action, [string]$from,
         revert   = $revert
         result   = $result
     } | ConvertTo-Json -Compress
-    $mutex = New-Object System.Threading.Mutex($false, 'Local\cooly-changes')
+    $lockPath = Join-Path $root 'changes.lock'
     $held = $false
     try {
-        try { $held = $mutex.WaitOne(2000) } catch [System.Threading.AbandonedMutexException] { $held = $true }
         $logPath = Join-Path $root 'changes.md'
         $folder = Split-Path -Parent $logPath
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
             New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
         }
+        # Exclusive create; the launcher and the plugin take the same file.
+        $deadline = (Get-Date).AddSeconds(2)
+        while (-not $held) {
+            try {
+                $handle = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                $handle.Close()
+                $held = $true
+            } catch {
+                if ((Test-Path -LiteralPath $lockPath -PathType Leaf) -and
+                    (((Get-Date) - (Get-Item -LiteralPath $lockPath).LastWriteTime).TotalSeconds -gt 10)) {
+                    Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                    continue
+                }
+                if ((Get-Date) -gt $deadline) { break }
+                Start-Sleep -Milliseconds 25
+            }
+        }
+        if (-not $held) { Write-Warn 'changes lock not taken; appending unlocked' }
         if ((Test-Path -LiteralPath $logPath -PathType Leaf) -and ((Get-Item -LiteralPath $logPath).Length -ge 1MB)) {
             $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
             Move-Item -LiteralPath $logPath -Destination (Join-Path $folder ('changes-' + $stamp + '.md')) -Force -ErrorAction Stop
@@ -80,8 +97,7 @@ function Add-Change([string]$id, [string]$phase, [string]$action, [string]$from,
     } catch {
         Write-Warn ('change log not written: ' + $_.Exception.Message)
     } finally {
-        if ($held) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+        if ($held) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
     }
 }
 

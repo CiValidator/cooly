@@ -23,6 +23,7 @@ export function main(ctx: unknown): void {
   c?.provide?.(Cooly, {
     health: () => json('/health', 'GET'),
     warp: () => json('/warp', 'GET'),
+    log: () => json('/log', 'GET'),
     control: (body: string) => json('/control', 'POST', String(body)),
   })
 }

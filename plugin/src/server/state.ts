@@ -49,6 +49,7 @@ export function readState(dir: string): StateFile | null {
       listen: raw.listen ?? { proxy: '', control: '' },
       last_probe: raw.last_probe ?? { time: null, result: 'unknown', latency_ms: null },
       rotation: raw.rotation ?? { ...IDLE_ROTATION },
+      rotation_count: typeof raw.rotation_count === 'number' ? raw.rotation_count : 0,
       wall_pause_until: raw.wall_pause_until ?? null,
     }
   } catch {

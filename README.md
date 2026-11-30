@@ -2,7 +2,8 @@
 
 A WARP lane for OpenCode on Windows. The lane starts with OpenCode, carries
 OpenCode's own traffic through Cloudflare WARP, and is gone when OpenCode
-exits. Provider traffic never enters the lane.
+exits. Provider traffic never enters the lane unless the user turns on `strict`,
+which is off by default.
 
 `cooly.exe` is the only extra program. It establishes the session (journal,
 WARP, proxy environment) and launches OpenCode. The lane itself is a plugin
@@ -18,9 +19,10 @@ expects. Nothing has been run against live WARP or a live OpenCode session yet.
 ## What it changes on the machine
 
 - One folder: `%LOCALAPPDATA%\cooly\`. It holds the launcher, the control token,
-  `state.json`, `journal.json`, `changes.md` (an append-only log of every change
-  with its before value, after value and undo), `launcher.pid`, and `logs\` with
-  `launcher.log` and `lane.log`, each rotated hourly with at most 24 files.
+  `state.json`, `settings.json`, `journal.json`, `changes.md` (an append-only log
+  of every change with its before value, after value and undo), `launcher.pid`,
+  and `logs\` with `launcher.log` and `lane.log`, each rotated hourly with at
+  most 24 files.
 - One plugin folder: `%USERPROFILE%\.config\opencode\plugin\cooly\`, containing
   `server.js` and `gui-experimental.cjs`. OpenCode discovers it by directory, so
   no config file is edited.
@@ -83,12 +85,17 @@ path are identical.
 The lane fails open. The server module asserts the proxy environment only after
 `127.0.0.1:41987` binds, and clears all six variables if it cannot bind, if
 start throws, at unload, and on process exit. A failure never leaves a live
-proxy environment pointing at a closed port. Provider hosts are always in
-`NO_PROXY`, so a lane failure cannot touch provider traffic.
+proxy environment pointing at a closed port. Provider hosts are in `NO_PROXY`,
+so a lane failure cannot touch provider traffic.
 
 Recovery is a journaled rotation, and the panel offers the same ladder as a
 button. If the WARP daemon does not answer, the lane stays off and traffic stays
 direct; the panel offers `Launch WARP`.
+
+`strict` is the one opt-in exception to the direct provider route. While it is
+on, provider hosts are removed from `NO_PROXY`, so provider traffic reaches the
+listener, and the listener refuses it with `503` until WARP reports `connected`.
+Turning it off restores the direct route at once.
 
 ## How to reset
 
