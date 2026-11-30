@@ -9,6 +9,8 @@
 >
 > **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 
+The launcher and plugin shape, which supersedes the child-process steps in R0 to R13, is specified in R14.
+
 Status: plan only. Nothing under `app/`, `plugin/` or `install/` is implemented yet.
 Snapshot of the old, deleted plugin is in `snapshot/`.
 
@@ -851,6 +853,86 @@ A phase is done when all five are true:
 - [ ] the commit is pushed and the tree is clean.
 
 Otherwise the phase is open, and the next phase does not start.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R14. The launcher and plugin shape
+
+This section supersedes the process shape in R0 to R13. The steps above remain as
+history. This is the current build.
+
+### Launcher
+
+`cooly.exe`, built from `launcher/` with module `github.com/CiValidator/cooly`, is
+a launcher and nothing else. It:
+
+- takes the single-instance mutex `Local\cooly-lane`;
+- writes the journal under `%LOCALAPPDATA%\cooly\`;
+- connects WARP at start and disconnects it at exit, with status readback;
+- runs in `--reaper <pid>` mode to finish a session the launcher did not close;
+- writes the control token to `%LOCALAPPDATA%\cooly\token`;
+- builds the proxy environment for `OpenCode.exe` only;
+- starts OpenCode inside one job object and waits for it.
+
+It has no listener and no API. It never proxies traffic.
+
+### Server plugin
+
+`plugin/dist/server.js` is an ES module loaded into `opencode-cli.exe`. It
+default-exports `{ id: 'cooly', setup }` and owns:
+
+- the proxy relay on `127.0.0.1:41987`;
+- the control API on `127.0.0.1:41988`;
+- WARP readback and rotation;
+- the wall guard and the probe;
+- `state.json` and log rotation;
+- the fail-open environment rules: the six proxy variables are asserted only
+  after `41987` binds and cleared when the bind fails, when start throws, at
+  unload and on process exit. Provider hosts always go in `NO_PROXY`.
+
+### GUI plugin
+
+`plugin/dist/gui.cjs` default-exports `Plugin.define({ setup, main })`. The
+renderer runs `setup` and registers the `cooly` side panel and the `cooly`
+composer pill. Electron main runs `main`, registers one `Ipc`, and forwards panel
+calls to the control API with the bearer token read from
+`%LOCALAPPDATA%\cooly\token`.
+
+### Install
+
+`install\install.ps1` copies three files:
+
+- `app\cooly.exe` to `%LOCALAPPDATA%\cooly\cooly.exe`;
+- `plugin\dist\server.js` to
+  `%USERPROFILE%\.config\opencode\plugin\cooly\server.js`;
+- `plugin\dist\gui.cjs` to
+  `%USERPROFILE%\.config\opencode\plugin\cooly\gui-experimental.cjs`.
+
+The plugin folder therefore holds `server.js` and `gui-experimental.cjs` and no
+`package.json`. That omission is deliberate: with no `name` and no `exports` the
+loader takes the filename branch (`gui-experimental.cjs`, then
+`gui-experimental.js`) instead of resolving a package specifier.
+
+### Verification without a live run
+
+Run these only when the user asks. None of them starts OpenCode, WARP or the
+product.
+
+```powershell
+cd launcher
+go build ./...
+go vet ./...
+cd ..\plugin
+npm install
+npm run build
+npx tsc --noEmit
+cd ..
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\reset.ps1 -DryRun
+```
+
+Exit criterion: every command above exits `0` and every dry run prints only the
+actions it would take. `git status --short` lists only intended changes.
 
 **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 

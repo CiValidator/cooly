@@ -23,6 +23,7 @@ import { probeThrough, type ProbeAnswer } from './probe'
 import { assertLaneEnv, clearLaneEnv } from './env'
 import { writeState } from './state'
 import { ensureToken } from './token'
+import { loadSettings, saveSettings } from './settings'
 
 const PROBE_INTERVAL_MS = 20_000
 const PROBE_TIMEOUT_MS = 10_000
@@ -61,7 +62,9 @@ const FIX_LABEL: Record<string, string> = {
 
 export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const warp: Warp = createWarp({ cliPath: o.warpCli, log: o.log })
-  let guard: Guard = createGuard({ log: o.log })
+  const guard: Guard = createGuard({ log: o.log })
+  const tokenFile = join(o.dir, 'token')
+  const stored = loadSettings(o.dir)
   let proxy: ProxyHandle | null = null
   let control: ControlHandle | null = null
   let mode: Mode = 'lane'
@@ -77,11 +80,11 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let rotateTimer: ReturnType<typeof setInterval> | null = null
   let rotating = false
   let repairing = false
-  let autoResume = true
-  let autoRotateOn = false
-  let autoRotateSeconds = o.autoRotateSeconds
-  let strict = false
-  let verbose = false
+  let autoResume = stored.auto_resume
+  let autoRotateOn = stored.auto_rotate
+  let autoRotateSeconds = stored.auto_rotate_seconds
+  let strict = stored.strict
+  let verbose = stored.verbose_logs
   let streamingUntil = 0
   let noProxy = '127.0.0.1,localhost,::1,41987,41988'
   let bypass: (host: string) => boolean = () => false
@@ -195,8 +198,35 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     }
   }
 
-  const failOpen = (why: string) => {
-    // A live proxy environment aimed at a closed port is the one forbidden state.
+  /** Toggles survive a restart, which section 7 requires of all four. */
+  const persistSettings = () => {
+    try {
+      saveSettings(o.dir, {
+        auto_resume: autoResume,
+        auto_rotate: autoRotateOn,
+        auto_rotate_seconds: autoRotateSeconds,
+        strict,
+        verbose_logs: verbose,
+      })
+    } catch (err) {
+      o.log.warn('lane', `settings write failed: ${(err as Error).message}`)
+    }
+  }
+
+  /** One place that binds the control port, so a rebind cannot forget the token. */
+  const openControl = async () => {
+    ensureToken(tokenFile, o.log)
+    const handle = createControl({ tokenPath: tokenFile, lane: controller, log: o.log, version: o.version })
+    try {
+      await handle.listen()
+      control = handle
+    } catch (err) {
+      o.log.error('control', `bind failed: ${(err as Error).message}`)
+      control = null
+    }
+  }
+
+  const failOpen = (why: string) => {    // A live proxy environment aimed at a closed port is the one forbidden state.
     clearLaneEnv()
     mode = 'bypass'
     since = stamp()
@@ -320,9 +350,17 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     resumeNow: () => {
       if (rotating) return reply('resume_now', false, 'rotation in progress', { detail: 'busy' })
+      const was = mode
       setMode('lane', 'resume_now')
-      assertLaneEnv(noProxy)
-      return { ...reply('resume_now', true, 'lane live'), mode: 'lane' }
+      if (!proxy) {
+        void bindProxy().then(ok => {
+          if (ok) assertLaneEnv(noProxy)
+          else failOpen('resume bind failed')
+        })
+      } else {
+        assertLaneEnv(noProxy)
+      }
+      return { ...reply('resume_now', true, was === 'lane' ? 'already live' : 'lane live'), mode: 'lane' }
     },
     rotateNow: () => {
       if (rotating) return reply('rotate_now', false, 'rotation in progress', { detail: 'busy' })
@@ -332,10 +370,13 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     repairEverything: repairLadder,
     restartLane: () => {
       void (async () => {
+        await control?.close()
+        control = null
         await proxy?.close()
         proxy = null
         if (await bindProxy()) assertLaneEnv(noProxy)
         else failOpen('rebind failed')
+        await openControl()
       })()
       return reply('restart_lane', true, 'lane restarting')
     },
@@ -349,12 +390,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     setAutoResume: on => {
       autoResume = on
+      persistSettings()
       return { ...reply('auto_resume', true, `auto-resume ${on ? 'on' : 'off'}`), auto_resume: { on } }
     },
     setAutoRotate: (on, seconds) => {
       autoRotateOn = on
       if (on && seconds) autoRotateSeconds = seconds
       scheduleRotateTimer()
+      persistSettings()
       return {
         ...reply('auto_rotate', true, `auto-rotate ${on ? 'on' : 'off'}`),
         auto_rotate: { on, seconds: autoRotateSeconds },
@@ -362,10 +405,12 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     setStrict: on => {
       strict = on
+      persistSettings()
       return { ...reply('strict', true, `strict ${on ? 'on' : 'off'}`), strict: { on } }
     },
     setVerbose: on => {
       verbose = on
+      persistSettings()
       o.log.info('lane', `verbose ${on ? 'on' : 'off'}`)
       return { ...reply('verbose_logs', true, `verbose ${on ? 'on' : 'off'}`), verbose_logs: { on } }
     },
@@ -395,15 +440,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       failOpen('port 41987 unavailable')
     }
 
-    const tokenFile = join(o.dir, 'token')
-    ensureToken(tokenFile, o.log)
-    control = createControl({ tokenPath: tokenFile, lane: controller, log: o.log, version: o.version })
-    try {
-      await control.listen()
-    } catch (err) {
-      o.log.error('control', `bind failed: ${(err as Error).message}`)
-      control = null
-    }
+    await openControl()
 
     persist()
     void runProbe()
