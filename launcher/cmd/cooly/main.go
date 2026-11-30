@@ -1,0 +1,536 @@
+// NEVER RUN OR TEST UNLESS EXPLICITLY SAID
+
+// Command cooly is the launcher: it owns the session, the job object and the
+// reaper. It never proxies traffic and never starts a second product process.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/CiValidator/cooly/internal/config"
+	"github.com/CiValidator/cooly/internal/hosts"
+	"github.com/CiValidator/cooly/internal/journal"
+	"github.com/CiValidator/cooly/internal/logging"
+	"github.com/CiValidator/cooly/internal/warp"
+	"github.com/CiValidator/cooly/internal/win"
+)
+
+const (
+	version = "0.1.0"
+
+	laneMutex   = `Local\cooly-lane`
+	reaperMutex = `Local\cooly-reaper`
+
+	reaperWait    = 20 * time.Second
+	sessionWindow = 20 * time.Second
+	daemonPoll    = 2 * time.Second
+	daemonMatch   = 5 * time.Second
+	pollFree      = 100 * time.Millisecond
+
+	proxyURL = "http://127.0.0.1:41987"
+
+	exitOK        = 0
+	exitRunning   = 2
+	exitUnclean   = 3
+	exitBootstrap = 4
+)
+
+func main() {
+	fs := flag.NewFlagSet("cooly", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print version and exit")
+	level := fs.String("log-level", "info", "debug, info, warn or error")
+	reaper := fs.Int("reaper", 0, "reaper mode for the given launcher pid")
+	noLaunch := fs.Bool("no-launch", false, "bootstrap and exit without starting OpenCode")
+	openCode := fs.String("opencode", "", "path to OpenCode.exe")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		os.Exit(1)
+	}
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	if *reaper > 0 {
+		os.Exit(runReaper(*reaper, *level))
+	}
+	os.Exit(runLauncher(*level, *openCode, *noLaunch))
+}
+
+func runLauncher(level, openCodePath string, noLaunch bool) int {
+	release, already, err := win.Acquire(laneMutex)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cooly:", err)
+		return exitBootstrap
+	}
+	defer release()
+	if already {
+		pid := waitPID(time.Second)
+		fmt.Printf("lane already running, pid %d\n", pid)
+		return exitRunning
+	}
+
+	if err := config.EnsureDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "cooly:", err)
+		return exitBootstrap
+	}
+	log, err := logging.New(config.LogDirPath(), level, "launcher")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cooly:", err)
+		return exitBootstrap
+	}
+	defer log.Close()
+	if err := config.WritePID(os.Getpid()); err != nil {
+		log.Warnf("pid file: %v", err)
+	}
+	defer config.RemovePID()
+	log.Infof("launcher started pid=%d version=%s", os.Getpid(), version)
+
+	if openCodePath == "" {
+		openCodePath = config.DefaultOpenCodePath()
+	}
+	if !win.WaitFree(reaperMutex, reaperWait, pollFree) {
+		log.Warnf("previous reaper still running after %s", reaperWait)
+	}
+	return launch(log, openCodePath, noLaunch)
+}
+
+// waitPID gives a just-started launcher a moment to publish its pid file.
+func waitPID(timeout time.Duration) int {
+	deadline := time.Now().Add(timeout)
+	for {
+		if pid := config.ReadPID(); pid > 0 {
+			return pid
+		}
+		if !time.Now().Before(deadline) {
+			return 0
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+type session struct {
+	log            *logging.Logger
+	jr             *journal.Store
+	token          bool
+	journalStarted bool
+	job            *win.Job
+}
+
+func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
+	s := &session{log: log, jr: journal.New(config.JournalPath())}
+
+	statusBefore := warp.Unknown
+	if status, err := warp.Status(context.Background()); err != nil {
+		log.Warnf("warp status before start: %v", err)
+	} else {
+		statusBefore = status
+	}
+	log.Infof("warp status before start: %s", statusBefore)
+
+	clean := false
+	prev, readErr := s.jr.Read()
+	if readErr != nil {
+		if !errors.Is(readErr, os.ErrNotExist) {
+			log.Warnf("journal read: %v", readErr)
+		}
+		log.Infof("previous journal missing")
+	} else {
+		killLeaked(log, prev)
+		clean = prev.Clean()
+		if clean {
+			log.Infof("previous journal clean")
+		} else {
+			log.Infof("previous journal not clean")
+		}
+	}
+	if !clean && statusBefore == warp.Connected {
+		last, err := warp.Disconnect(context.Background())
+		if err != nil {
+			log.Warnf("previous session disconnect not verified: last=%s err=%v", last, err)
+		} else {
+			log.Infof("previous session disconnect verified")
+		}
+	}
+
+	generation, err := journal.NewGeneration(time.Now())
+	if err != nil {
+		return s.bootstrapFail("journal generation", err)
+	}
+	startedAt := time.Now().UTC()
+	if err := s.jr.Begin(generation, startedAt, statusBefore); err != nil {
+		return s.bootstrapFail("journal begin", err)
+	}
+	s.journalStarted = true
+	log.Infof("journal generation %s", generation)
+
+	if err := connectWarp(log); err != nil {
+		return s.bootstrapFail("warp connect", err)
+	}
+
+	bypass, err := hosts.Load(config.OpenCodeConfigPath())
+	if err != nil {
+		log.Warnf("opencode config: %v; builtin host only", err)
+	}
+	log.Infof("bypass hosts: %s", bypass)
+
+	if _, err := config.WriteToken(); err != nil {
+		return s.bootstrapFail("token", err)
+	}
+	s.token = true
+
+	if noLaunch {
+		log.Infof("no-launch requested; not starting OpenCode")
+		s.end()
+		return exitOK
+	}
+
+	if fi, err := os.Stat(openCodePath); err != nil {
+		return s.bootstrapFail("OpenCode "+openCodePath, err)
+	} else if fi.IsDir() {
+		return s.bootstrapFail("OpenCode "+openCodePath, errors.New("is a directory"))
+	}
+
+	job, err := win.NewJob()
+	if err != nil {
+		return s.bootstrapFail("job object", err)
+	}
+	s.job = job
+
+	cmd := exec.Command(openCodePath)
+	cmd.Env = openCodeEnv(bypass)
+	if err := cmd.Start(); err != nil {
+		return s.bootstrapFail("start OpenCode", err)
+	}
+	if err := job.Assign(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return s.bootstrapFail("job assign", err)
+	}
+	log.Infof("OpenCode started pid=%d", cmd.Process.Pid)
+	startReaper(log)
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(daemonPoll)
+		defer ticker.Stop()
+		recordDaemons(s.jr, startedAt, log)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				recordDaemons(s.jr, startedAt, log)
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	close(stop)
+	<-done
+	recordDaemons(s.jr, startedAt, log)
+	if waitErr != nil {
+		log.Infof("OpenCode exited code=%d", cmd.ProcessState.ExitCode())
+	} else {
+		log.Infof("OpenCode exited code=0")
+	}
+	return s.end()
+}
+
+// bootstrapFail undoes what was changed before OpenCode started and exits 4.
+func (s *session) bootstrapFail(msg string, err error) int {
+	if err != nil {
+		s.log.Errorf("%s: %v", msg, err)
+	} else {
+		s.log.Errorf("%s", msg)
+	}
+	if s.journalStarted {
+		endedAt := time.Now().UTC()
+		_ = s.jr.MarkEndedAt(endedAt)
+		last, derr := warp.Disconnect(context.Background())
+		if derr != nil {
+			s.log.Warnf("bootstrap undo disconnect not verified: last=%s err=%v", last, derr)
+		}
+		_ = s.jr.End(endedAt, warpLeft(last, derr))
+	}
+	if s.token {
+		if err := config.RemoveToken(); err != nil {
+			s.log.Warnf("remove token: %v", err)
+		}
+		s.token = false
+	}
+	if s.job != nil {
+		_ = s.job.Close()
+		s.job = nil
+	}
+	return exitBootstrap
+}
+
+// end runs the shutdown path and returns 0 only for a verified disconnect.
+func (s *session) end() int {
+	endedAt := time.Now().UTC()
+	if err := s.jr.MarkEndedAt(endedAt); err != nil {
+		s.log.Errorf("journal session_ended_at: %v", err)
+	}
+	last, derr := warp.Disconnect(context.Background())
+	left := warpLeft(last, derr)
+	if derr != nil {
+		s.log.Warnf("warp disconnect not verified: last=%s err=%v", last, derr)
+	} else {
+		s.log.Infof("warp disconnect verified")
+	}
+	if err := s.jr.End(endedAt, left); err != nil {
+		s.log.Errorf("journal end: %v", err)
+	}
+	if s.token {
+		if err := config.RemoveToken(); err != nil {
+			s.log.Warnf("remove token: %v", err)
+		}
+		s.token = false
+	}
+	if s.job != nil {
+		_ = s.job.Close()
+		s.job = nil
+	}
+	if leftBool, ok := left.(bool); ok && !leftBool {
+		s.log.Infof("session ended clean")
+		return exitOK
+	}
+	s.log.Errorf("session ended with WARP not verified disconnected")
+	return exitUnclean
+}
+
+func warpLeft(last string, err error) any {
+	if err == nil && last == warp.Disconnected {
+		return false
+	}
+	if last == warp.Connected {
+		return true
+	}
+	return "unknown"
+}
+
+func killLeaked(log *logging.Logger, j journal.Journal) {
+	for _, d := range j.SessionDaemons {
+		started, err := time.Parse(time.RFC3339Nano, d.Started)
+		if err != nil {
+			log.Debugf("leaked daemon pid=%d has no usable start time", d.PID)
+			continue
+		}
+		matched, err := win.KillIfMatches(d.PID, d.Image, started, daemonMatch)
+		if err != nil {
+			log.Warnf("leaked daemon pid=%d: %v", d.PID, err)
+			continue
+		}
+		if matched {
+			log.Infof("killed leaked daemon pid=%d image=%s", d.PID, d.Image)
+		} else {
+			log.Debugf("leaked daemon pid=%d no longer matches", d.PID)
+		}
+	}
+}
+
+func connectWarp(log *logging.Logger) error {
+	ctx := context.Background()
+	status, err := warp.Status(ctx)
+	if err != nil {
+		log.Warnf("warp status before connect: %v", err)
+	}
+	if status == warp.Connected {
+		log.Infof("warp already connected")
+		return nil
+	}
+	if err := warp.Connect(ctx); err != nil {
+		return err
+	}
+	log.Infof("warp connected")
+	return nil
+}
+
+func openCodeEnv(bypass hosts.List) []string {
+	drop := func(key string) bool {
+		switch strings.ToUpper(key) {
+		case "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY":
+			return true
+		}
+		return false
+	}
+	base := os.Environ()
+	env := make([]string, 0, len(base)+6)
+	for _, kv := range base {
+		key := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			key = kv[:i]
+		}
+		if drop(key) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	noProxy := bypass.String()
+	return append(env,
+		"HTTPS_PROXY="+proxyURL,
+		"HTTP_PROXY="+proxyURL,
+		"https_proxy="+proxyURL,
+		"http_proxy="+proxyURL,
+		"NO_PROXY="+noProxy,
+		"no_proxy="+noProxy,
+	)
+}
+
+func startReaper(log *logging.Logger) {
+	self, err := os.Executable()
+	if err != nil {
+		log.Warnf("reaper path: %v", err)
+		return
+	}
+	cmd := exec.Command(self, "--reaper", strconv.Itoa(os.Getpid()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: win.CreateNoWindow}
+	if err := cmd.Start(); err != nil {
+		log.Warnf("reaper failed to start: %v", err)
+		return
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	log.Infof("reaper started pid=%d", pid)
+}
+
+func recordDaemons(jr *journal.Store, startedAt time.Time, log *logging.Logger) {
+	for _, p := range win.ListNamed([]string{"opencode-cli.exe", "opencode-pty.exe"}) {
+		if !p.Started.After(startedAt) {
+			continue
+		}
+		entry := journal.DaemonEntry{
+			PID:     p.PID,
+			Image:   p.Image,
+			Started: journal.Timestamp(p.Started),
+		}
+		added, err := jr.AddDaemon(entry)
+		if err != nil {
+			log.Debugf("record daemon pid=%d: %v", p.PID, err)
+			continue
+		}
+		if added {
+			log.Infof("recorded daemon pid=%d image=%s", p.PID, p.Image)
+		}
+	}
+}
+
+// runReaper finishes a session that the launcher did not close cleanly.
+func runReaper(launcherPID int, level string) int {
+	release, already, err := win.Acquire(reaperMutex)
+	if err != nil {
+		return exitOK
+	}
+	defer release()
+	if already {
+		return exitOK
+	}
+	if err := config.EnsureDir(); err != nil {
+		return exitOK
+	}
+	log, err := logging.New(config.LogDirPath(), level, "reaper")
+	if err != nil {
+		return exitOK
+	}
+	defer log.Close()
+	log.Infof("reaper started launcher_pid=%d", launcherPID)
+	jr := journal.New(config.JournalPath())
+
+	var deadline time.Time
+	for {
+		if j, err := jr.Read(); err == nil && j.SessionEndedAt != nil {
+			if t, err := time.Parse(time.RFC3339Nano, *j.SessionEndedAt); err == nil {
+				deadline = t.Add(sessionWindow)
+			}
+		}
+		wait := sessionWindow
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			if remaining < wait {
+				wait = remaining
+			}
+		}
+		if win.WaitProcess(launcherPID, wait) {
+			break
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			break
+		}
+	}
+
+	j, readErr := jr.Read()
+	now := time.Now()
+	if readErr == nil && j.Clean() {
+		log.Debugf("journal already clean")
+		return exitOK
+	}
+	if deadline.IsZero() {
+		deadline = now.Add(sessionWindow)
+	}
+
+	generation := ""
+	if readErr == nil {
+		generation = j.Generation
+	}
+	if generation == "" {
+		generation, err = journal.NewGeneration(now)
+		if err != nil {
+			log.Errorf("journal generation: %v", err)
+			return exitOK
+		}
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	last, derr := warp.Disconnect(ctx)
+	left := warpLeft(last, derr)
+	if derr != nil {
+		log.Warnf("reaper disconnect not verified: last=%s err=%v", last, derr)
+	} else {
+		log.Infof("reaper disconnect verified")
+	}
+
+	tokenErr := config.RemoveToken()
+	if tokenErr != nil {
+		log.Warnf("remove token: %v", tokenErr)
+	}
+	freeProxy := portFree(config.ProxyPort)
+	freeControl := portFree(config.ControlPort)
+	if !freeProxy || !freeControl {
+		log.Warnf("ports not free: 41987=%t 41988=%t", freeProxy, freeControl)
+	}
+
+	written, werr := jr.RewriteForced(generation, now, left)
+	if werr != nil {
+		log.Errorf("journal rewrite: %v", werr)
+	} else if !written {
+		log.Warnf("journal generation changed; rewrite skipped")
+	}
+	log.Infof("reaper done warp=%v ports_free=%t,%t token_removed=%t forced_reset=%t",
+		left, freeProxy, freeControl, tokenErr == nil, written)
+	return exitOK
+}
+
+func portFree(port int) bool {
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}

@@ -1,11 +1,10 @@
-// Package warp wraps warp-cli: locate it, read status, connect, disconnect and
-// rotate. Exit codes are never trusted; every state change is confirmed by readback.
+// Package warp wraps warp-cli. Exit codes are never trusted; every state
+// change is confirmed by a status readback.
 package warp
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,17 +13,25 @@ import (
 	"time"
 )
 
-// Timeout bounds one warp-cli invocation and one status poll.
-const Timeout = 10 * time.Second
-
-// The six status values callers may see.
 const (
-	Connected    = "connected"
-	Disconnected = "disconnected"
-	Connecting   = "connecting"
-	Reconnecting = "reconnecting"
-	NotRunning   = "not_running"
-	Unknown      = "unknown"
+	// StatusTimeout bounds one status read.
+	StatusTimeout = 8 * time.Second
+	// ChangeTimeout bounds one connect or disconnect.
+	ChangeTimeout = 10 * time.Second
+	// VerifyWindow is how long a change is given to appear in status.
+	VerifyWindow = 10 * time.Second
+	// PollInterval is the status read cadence during a verify window.
+	PollInterval = time.Second
+)
+
+// The status values callers may see.
+const (
+	Connected    = "Connected"
+	Disconnected = "Disconnected"
+	Connecting   = "Connecting"
+	Reconnecting = "Reconnecting"
+	NotRunning   = "NotRunning"
+	Unknown      = "Unknown"
 )
 
 // Path returns warp-cli from PATH first, then the Cloudflare WARP install folder.
@@ -43,18 +50,21 @@ func Path() (string, error) {
 	return "", fmt.Errorf("warp: warp-cli not found in PATH or %s", p)
 }
 
-// Status reports one of the six values. Unrecognised output is Unknown, not an error.
+// Status reports one of the six values. Unrecognised output is Unknown. The
+// whole read, including both output forms, shares one 8 s bound.
 func Status(ctx context.Context) (string, error) {
 	path, err := Path()
 	if err != nil {
 		return Unknown, err
 	}
-	if out, _ := run(ctx, path, "--json", "status"); out != "" {
+	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+	defer cancel()
+	if out, _ := execCmd(ctx, path, "--json", "status"); out != "" {
 		if s, ok := parseJSON(out); ok {
 			return s, nil
 		}
 	}
-	out, runErr := run(ctx, path, "status")
+	out, runErr := execCmd(ctx, path, "status")
 	if s, ok := parse(out); ok {
 		return s, nil
 	}
@@ -67,14 +77,14 @@ func Status(ctx context.Context) (string, error) {
 	return Unknown, nil
 }
 
-// Connect runs connect and waits for connected by readback.
+// Connect runs connect once and waits for Connected by readback.
 func Connect(ctx context.Context) error {
 	path, err := Path()
 	if err != nil {
 		return err
 	}
-	_, runErr := run(ctx, path, "connect")
-	if err := waitFor(ctx, Connected); err != nil {
+	_, runErr := run(ctx, ChangeTimeout, path, "connect")
+	if _, err := poll(ctx, Connected); err != nil {
 		if runErr != nil {
 			return fmt.Errorf("%w (connect: %v)", err, runErr)
 		}
@@ -83,69 +93,54 @@ func Connect(ctx context.Context) error {
 	return nil
 }
 
-// Disconnect runs disconnect and waits for disconnected by readback.
-func Disconnect(ctx context.Context) error {
+// Disconnect runs disconnect once, then polls until Disconnected or the window
+// closes. It returns the last status seen.
+func Disconnect(ctx context.Context) (string, error) {
 	path, err := Path()
 	if err != nil {
-		return err
+		return Unknown, err
 	}
-	_, runErr := run(ctx, path, "disconnect")
-	if err := waitFor(ctx, Disconnected); err != nil {
-		if runErr != nil {
-			return fmt.Errorf("%w (disconnect: %v)", err, runErr)
-		}
-		return err
+	_, runErr := run(ctx, ChangeTimeout, path, "disconnect")
+	last, err := poll(ctx, Disconnected)
+	if err == nil {
+		return Disconnected, nil
 	}
-	return nil
+	if runErr != nil {
+		return last, fmt.Errorf("%w (disconnect: %v)", err, runErr)
+	}
+	return last, err
 }
 
-// Rotate runs tunnel rotate-keys when this client supports it. The caller must
-// verify the /64 itself; a zero exit is not evidence of rotation.
-func Rotate(ctx context.Context) error {
-	path, err := Path()
-	if err != nil {
-		return err
-	}
-	help, _ := run(ctx, path, "tunnel", "--help")
-	if !strings.Contains(strings.ToLower(help), "rotate-keys") {
-		return errors.New("warp: tunnel rotate-keys is not supported by this warp-cli")
-	}
-	if out, err := run(ctx, path, "tunnel", "rotate-keys"); err != nil {
-		return fmt.Errorf("warp: tunnel rotate-keys: %w: %s", err, out)
-	}
-	return nil
-}
-
-// run executes warp-cli directly, never through a shell, under the 10 s timeout.
-func run(ctx context.Context, path string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+// run executes warp-cli directly, never through a shell, under one timeout.
+func run(ctx context.Context, timeout time.Duration, path string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return combined(exec.CommandContext(ctx, path, args...))
+	return execCmd(ctx, path, args...)
 }
 
-func combined(cmd *exec.Cmd) (string, error) {
-	b, err := cmd.CombinedOutput()
+func execCmd(ctx context.Context, path string, args ...string) (string, error) {
+	b, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
 	return strings.TrimSpace(string(b)), err
 }
 
-// waitFor polls Status until want appears or the 10 s poll window closes.
-func waitFor(ctx context.Context, want string) error {
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+// poll reads status every second until want appears or the verify window closes.
+func poll(ctx context.Context, want string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, VerifyWindow)
 	defer cancel()
-	var last string
+	last := Unknown
 	var lastErr error
 	for {
 		last, lastErr = Status(ctx)
 		if lastErr == nil && last == want {
-			return nil
+			return last, nil
 		}
 		select {
 		case <-ctx.Done():
 			if lastErr == nil {
 				lastErr = ctx.Err()
 			}
-			return fmt.Errorf("warp: want %s, last %s: %w", want, last, lastErr)
-		case <-time.After(500 * time.Millisecond):
+			return last, fmt.Errorf("warp: want %s, last %s: %w", want, last, lastErr)
+		case <-time.After(PollInterval):
 		}
 	}
 }
@@ -164,7 +159,7 @@ func parseJSON(out string) (string, bool) {
 	return parse(v.Status)
 }
 
-// parse maps English words to a status. Unmatched text is unknown.
+// parse maps English words to a status. Unmatched text is Unknown.
 func parse(text string) (string, bool) {
 	s := strings.ToLower(strings.TrimSpace(text))
 	switch {
