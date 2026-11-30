@@ -1,0 +1,7 @@
+dist/
+node_modules/
+*.log
+*.pid
+*.tmp
+lane/
+*.tsbuildinfo

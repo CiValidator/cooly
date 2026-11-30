@@ -1,0 +1,43 @@
+# session dumps and any captured OpenCode config contain live API keys
+proxy.json
+yo.json
+*users.txt
+*timeline.txt
+*texts.txt
+**/opencode.json
+**/service.json
+*.db
+*.db-wal
+*.db-shm
+
+# credentials never enter a commit
+github-account.md
+*.pat
+*.token
+.env
+.env.*
+!.env.example
+
+# reference trees, kept locally only
+old-poison/
+Opencode-Unlimited-Limit-Bypass--main/
+
+# lane runtime state
+.lane/
+*.log
+
+# build output
+app/openunltd.exe
+app/*.exe
+app/dist/
+plugin/dist/
+plugin/node_modules/
+node_modules/
+
+# old install snapshot is reference only; uncomment to commit it
+snapshot/
+
+# os / editor
+Thumbs.db
+.DS_Store
+.vscode/
