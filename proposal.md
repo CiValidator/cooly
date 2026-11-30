@@ -1016,6 +1016,9 @@ plan.md                  long-form plan
 reset.md                 manual: return the machine to stock
 reset.ps1                the same steps, scripted and idempotent
 changes.md               template and format for the append-only change log
+past.zip                 the three reference trees in one archive: the Python
+                         product, the deleted TypeScript plugin, and the
+                         recovered session snapshot
 plugin/                  TypeScript: chip, pane, IPC client
   src/index.ts  src/gui.tsx  src/contract.ts  src/client.ts
 launcher/                Go, stdlib only: read config, job object, spawn, wait,
