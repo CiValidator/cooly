@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CiValidator/cooly/internal/changes"
 	"github.com/CiValidator/cooly/internal/config"
 	"github.com/CiValidator/cooly/internal/hosts"
 	"github.com/CiValidator/cooly/internal/journal"
@@ -121,13 +122,18 @@ func waitPID(timeout time.Duration) int {
 type session struct {
 	log            *logging.Logger
 	jr             *journal.Store
+	ch             *changes.Log
 	token          bool
 	journalStarted bool
 	job            *win.Job
 }
 
 func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
-	s := &session{log: log, jr: journal.New(config.JournalPath())}
+	s := &session{
+		log: log,
+		jr:  journal.New(config.JournalPath()),
+		ch:  changes.New(config.Dir(), "launcher", log),
+	}
 
 	statusBefore := warp.Unknown
 	if status, err := warp.Status(context.Background()); err != nil {
@@ -173,7 +179,7 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
 	s.journalStarted = true
 	log.Infof("journal generation %s", generation)
 
-	if err := connectWarp(log); err != nil {
+	if err := connectWarp(log, s.ch); err != nil {
 		return s.bootstrapFail("warp connect", err)
 	}
 
@@ -283,8 +289,14 @@ func (s *session) end() int {
 	if err := s.jr.MarkEndedAt(endedAt); err != nil {
 		s.log.Errorf("journal session_ended_at: %v", err)
 	}
+	id := s.ch.Begin("", "warp disconnect", warp.Connected, warp.Disconnected, "tunnel", "warp-cli connect")
 	last, derr := warp.Disconnect(context.Background())
 	left := warpLeft(last, derr)
+	if derr == nil && last == warp.Disconnected {
+		s.ch.End(id, "ok")
+	} else {
+		s.ch.End(id, "failed")
+	}
 	if derr != nil {
 		s.log.Warnf("warp disconnect not verified: last=%s err=%v", last, derr)
 	} else {
@@ -341,7 +353,7 @@ func killLeaked(log *logging.Logger, j journal.Journal) {
 	}
 }
 
-func connectWarp(log *logging.Logger) error {
+func connectWarp(log *logging.Logger, ch *changes.Log) error {
 	ctx := context.Background()
 	status, err := warp.Status(ctx)
 	if err != nil {
@@ -351,9 +363,12 @@ func connectWarp(log *logging.Logger) error {
 		log.Infof("warp already connected")
 		return nil
 	}
+	id := ch.Begin("", "warp connect", status, warp.Connected, "tunnel", "warp-cli disconnect")
 	if err := warp.Connect(ctx); err != nil {
+		ch.End(id, "failed")
 		return err
 	}
+	ch.End(id, "ok")
 	log.Infof("warp connected")
 	return nil
 }
@@ -497,8 +512,15 @@ func runReaper(launcherPID int, level string) int {
 
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	ch := changes.New(config.Dir(), "reaper", log)
+	id := ch.Begin("", "warp disconnect", warp.Connected, warp.Disconnected, "tunnel", "warp-cli connect")
 	last, derr := warp.Disconnect(ctx)
 	left := warpLeft(last, derr)
+	if derr == nil && last == warp.Disconnected {
+		ch.End(id, "ok")
+	} else {
+		ch.End(id, "failed")
+	}
 	if derr != nil {
 		log.Warnf("reaper disconnect not verified: last=%s err=%v", last, derr)
 	} else {

@@ -426,6 +426,11 @@ A stale file that says `running` with no listener is exactly the failure the old
 lane left behind, so no reader may treat this file as proof that the lane is
 alive. Only `/health` is proof.
 
+`settings.json` sits beside it and holds the four toggles that section 7 says
+persist: `auto_resume`, `auto_rotate`, `auto_rotate_seconds`, `strict`,
+`verbose_logs`. It is written atomically in the same way, is read at activation
+with the documented defaults on any error, and is not part of `/health`.
+
 ## 10. `journal.json`
 
 The only file the recovery layers read to decide what to undo. It is owned by the
