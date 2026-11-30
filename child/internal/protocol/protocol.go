@@ -5,7 +5,7 @@ package protocol
 const (
 	ProxyPort   = 41987
 	ControlPort = 41988
-	ProductName = "openunltd"
+	ProductName = "cooly"
 	Version     = "0.1.0"
 	// SchemaVersion is the state.json schema; any other value means defaults.
 	SchemaVersion = 1

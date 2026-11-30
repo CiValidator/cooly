@@ -32,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-$resetMutex = New-Object System.Threading.Mutex($false, 'Local\openunltd-reset')
+$resetMutex = New-Object System.Threading.Mutex($false, 'Local\cooly-reset')
 $haveMutex = $false
 try { $haveMutex = $resetMutex.WaitOne(0) }
 catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
@@ -42,8 +42,8 @@ if (-not $haveMutex) {
 }
 
 $script:problems = New-Object System.Collections.Generic.List[string]
-$root   = Join-Path $env:LOCALAPPDATA 'openunltd'
-$history = Join-Path $env:LOCALAPPDATA 'openunltd-history'
+$root   = Join-Path $env:LOCALAPPDATA 'cooly'
+$history = Join-Path $env:LOCALAPPDATA 'cooly-history'
 $legacy = Join-Path $env:LOCALAPPDATA 'opencode-unlimited'
 $config = Join-Path $env:USERPROFILE '.config\opencode'
 
@@ -145,7 +145,7 @@ $proxyKeyNames = @(
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'
 )
 
-Write-Host 'openunltd reset'
+Write-Host 'cooly reset'
 if ($DryRun) { Write-Host 'mode: dry run (nothing will change)' } else { Write-Host 'mode: live' }
 Write-Host ('product folder: ' + $root)
 Write-Host ('legacy folder : ' + $legacy)
@@ -159,11 +159,11 @@ $warp = Get-WarpCli
 if ($warp) { Write-Ok ('warp-cli: ' + $warp) } else { Write-Skip 'warp-cli not found' }
 
 Write-Section 'stop our processes'
-$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'openunltd*' })
+$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
 if ($ours.Count -eq 0) {
-    Write-Skip 'no openunltd process is running'
+    Write-Skip 'no cooly process is running'
 } else {
-     Invoke-Step ('stop ' + $ours.Count + ' openunltd process(es)') {
+     Invoke-Step ('stop ' + $ours.Count + ' cooly process(es)') {
         foreach ($proc in $ours) {
             try {
                 Stop-Process -Id $proc.Id -Force -ErrorAction Stop
@@ -365,7 +365,7 @@ $shell = $null
 try { $shell = New-Object -ComObject WScript.Shell } catch { Write-Warn 'WScript.Shell unavailable; shortcuts will be left alone' }
 $shortcuts = @(
     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenCode (unltd).lnk'),
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\openunltd.lnk'),
+    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\cooly.lnk'),
     (Join-Path $env:USERPROFILE 'Desktop\OpenCode (unltd).lnk')
 )
 $shortcutFound = $false
@@ -376,11 +376,11 @@ foreach ($shortcut in $shortcuts) {
         Invoke-Step ('remove shortcut ' + $shortcut) {
             try {
                 $target = $shell.CreateShortcut($shortcut).TargetPath
-                if ($target -and ([IO.Path]::GetFileName($target) -like 'openunltd*')) {
+                if ($target -and ([IO.Path]::GetFileName($target) -like 'cooly*')) {
                     Remove-Item $shortcut -Force -ErrorAction Stop
                     Write-Ok ('removed ' + $shortcut)
                 } else {
-                    Write-Warn ('shortcut does not point at openunltd, left alone: ' + $shortcut)
+                    Write-Warn ('shortcut does not point at cooly, left alone: ' + $shortcut)
                 }
             } catch {
                 Write-Warn ('could not remove shortcut ' + $shortcut)
@@ -485,7 +485,7 @@ if ($userPath) {
         if (-not $_) { return $false }
         $lower = $_.ToLower()
         if ($lower -match 'opencode-unlimited\\bin') { return $false }
-        if ($lower -match 'openunltd\\') { return $false }
+        if ($lower -match 'cooly\\') { return $false }
         return $true
     })
     $removed = $parts.Count - $keep.Count
@@ -563,8 +563,8 @@ foreach ($port in 41987, 41988) {
 if ($listening.Count -eq 0) { Write-Ok 'ports 41987 and 41988 are free' }
 else { Write-Warn ('still listening: ' + ($listening -join ', ')) }
 
-$remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'openunltd*' })
-if ($remaining.Count -eq 0) { Write-Ok 'no openunltd process remains' }
+$remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
+if ($remaining.Count -eq 0) { Write-Ok 'no cooly process remains' }
 else { Write-Warn ('process still running: ' + (($remaining | ForEach-Object { $_.ProcessName }) -join ', ')) }
 
 $statusAfter = Get-WarpStatus (Get-WarpCli)

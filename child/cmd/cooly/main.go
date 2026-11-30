@@ -22,7 +22,7 @@ import (
 var buildSHA = "dev"
 
 const (
-	mutexName   = `Local\openunltd-lane`
+	mutexName   = `Local\cooly-lane`
 	controlAddr = "127.0.0.1:41988"
 )
 

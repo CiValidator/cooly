@@ -1,5 +1,5 @@
 // Package config owns the product folder, atomic JSON writes and the control
-// token. It never writes anything outside %LOCALAPPDATA%\openunltd.
+// token. It never writes anything outside %LOCALAPPDATA%\cooly.
 package config
 
 import (
@@ -20,7 +20,7 @@ func Dir() string {
 	if base == "" {
 		base = os.TempDir()
 	}
-	return filepath.Join(base, "openunltd")
+	return filepath.Join(base, "cooly")
 }
 
 // Path joins a file name inside the product folder.

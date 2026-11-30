@@ -37,7 +37,7 @@ export function dirs(): Dirs {
   const env = (globalThis as any).process?.env ?? {}
   const home = env.USERPROFILE ?? os.homedir()
   const base = env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local')
-  const root = path.join(base, 'openunltd')
+  const root = path.join(base, 'cooly')
   const lane = path.join(root, 'lane')
   const share = path.join(home, '.local', 'share', 'opencode')
   cachedDirs = {

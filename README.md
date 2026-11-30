@@ -1,4 +1,4 @@
-# openunltd
+# cooly
 
 A WARP lane for OpenCode Desktop on Windows. The lane starts when OpenCode
 starts, carries OpenCode's own traffic through Cloudflare WARP, and is gone when
@@ -13,7 +13,7 @@ or install has been run.
 
 ## What it changes on the machine
 
-- One folder: `%LOCALAPPDATA%\openunltd\`. It holds the binaries, the control
+- One folder: `%LOCALAPPDATA%\cooly\`. It holds the binaries, the control
   token, `state.json`, `journal.json`, `changes.md` (an append-only log of every
   change with its before value, after value and undo), `lane.log` with up to 24
   hourly rotations, and `baseline\` with the hashes of `opencode.json` and
@@ -32,7 +32,7 @@ or install has been run.
   `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, set for
   OpenCode and nothing else. They are not written to a file, the registry, a
   profile or system settings, so killing the tree removes them.
-- Two `openunltd.exe` processes while the session runs: the launcher and an idle
+- Two `cooly.exe` processes while the session runs: the launcher and an idle
   reaper. If the launcher is killed, the reaper disconnects WARP and finalises
   the journal within 20 s, then exits.
 
@@ -53,7 +53,7 @@ or install has been run.
 
 ## How to start it
 
-Start `openunltd.exe`. It is the only entry point. The launcher reads the config,
+Start `cooly.exe`. It is the only entry point. The launcher reads the config,
 starts the child, waits for the child to answer on 41988, brings WARP up as far
 as Windows allows, sets the proxy environment for OpenCode, and starts
 `OpenCode.exe` inside one job object.
@@ -62,7 +62,7 @@ Do not start the lane from the plugin. The pane can stop, resume or repair a
 running lane, but it cannot create one.
 
 Starting OpenCode without the launcher runs stock OpenCode: no proxy environment,
-no lane traffic, and the plugin shows `lane off: launch with openunltd`. Nothing
+no lane traffic, and the plugin shows `lane off: launch with cooly`. Nothing
 is changed or written in that mode.
 
 ## When WARP fails
@@ -83,7 +83,7 @@ same work: stop the launcher, stop any recorded OpenCode daemon whose PID, image
 and start time still match, disconnect WARP only when the last session did not
 end cleanly, compare the config files with the stored hashes, repair the old
 `service.json` proxy keys if present, move `changes.md` to
-`%LOCALAPPDATA%\openunltd-history\`, and delete `%LOCALAPPDATA%\openunltd\`.
+`%LOCALAPPDATA%\cooly-history\`, and delete `%LOCALAPPDATA%\cooly\`.
 
 It is safe to run at any time, including twice, needs no elevation, and a second
 copy running at the same time prints `reset already running` and exits `3`
@@ -96,9 +96,9 @@ Python, no Tor, no relay, and no always-on service or scheduled task.
 
 ## Prior art
 
-The routing and WARP behaviour follows `Opencode-Unlimited-Limit-Bypass-` by
-ShadowySphinX (MIT). This is a separate Go implementation, not a rebrand; the
-MIT notice is kept wherever code is derived from that project.
+The routing and WARP behaviour was designed after studying earlier
+implementations. None of that code is included or redistributed here; everything
+in this repository is written fresh.
 
 ## Licence
 

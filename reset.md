@@ -18,10 +18,10 @@ Only five things, and only three of them are on disk:
 3. WARP connect at launch and disconnect at session end, both journaled, and a
    journaled rotation in between that changes the machine-wide egress `/64` for
    a moment. The state before the first change is recorded in `journal.json`.
-4. A second `openunltd.exe` in reaper mode, idle during the session. If the
+4. A second `cooly.exe` in reaper mode, idle during the session. If the
    launcher dies without a clean exit, it disconnects WARP and finalises the
    journal within 20 s, then exits.
-5. One folder: `%LOCALAPPDATA%\openunltd\`, which holds `changes.md` — an
+5. One folder: `%LOCALAPPDATA%\cooly\`, which holds `changes.md` — an
    append-only log of every change, with the before value, the after value and
    the exact location — plus an optional shortcut if that option was chosen.
 
@@ -55,7 +55,7 @@ what.
 
 ## What the script does, in order
 
-1. Stops any process whose name starts with `openunltd` (with `-Force`, also
+1. Stops any process whose name starts with `cooly` (with `-Force`, also
    leftover `OpencodeUnlimited-*` processes).
 2. Reads `journal.json`. If it lists an OpenCode background daemon that was
    spawned during a lane session, stops it after checking that the PID, image
@@ -78,11 +78,11 @@ what.
    only those keys. The rest, including `password`, is preserved. The lane never
    writes that file; the reset is allowed to clean it because that was the old
    lockout.
-6. Removes the product shortcut if one exists and points at `openunltd.exe`.
-7. Deletes `%LOCALAPPDATA%\openunltd\` (with `-KeepLogs`, keeps `lane*.log`,
+6. Removes the product shortcut if one exists and points at `cooly.exe`.
+7. Deletes `%LOCALAPPDATA%\cooly\` (with `-KeepLogs`, keeps `lane*.log`,
    `changes.md` and `journal.json` in place). Before deleting, it copies
    `changes.md` to
-   `%LOCALAPPDATA%\openunltd-history\changes-<timestamp>.md`, so the record of
+   `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the record of
    what happened survives the reset, and appends one `actor: reset` entry to
    that copy describing the batch.
 8. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
@@ -91,7 +91,7 @@ what.
     in an elevated shell.
 11. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
     `-RemoveLegacyTasks` in an elevated shell.
-12. Verifies that ports `41987`/`41988` are free, no `openunltd` process
+12. Verifies that ports `41987`/`41988` are free, no `cooly` process
     remains, and prints the final WARP status.
 
 Safe to run twice. Every step tolerates "already gone". A second copy started while
@@ -107,7 +107,7 @@ on for at most 5 s. A wedged WARP service therefore ends with a warning and exit
 Run these in a normal PowerShell window, in this order.
 
 ```powershell
-taskkill /IM openunltd.exe /F
+taskkill /IM cooly.exe /F
 ```
 
 Then check WARP. If it says `Connected` and a lane session just ran, turn the
@@ -122,13 +122,13 @@ Then remove the files and the stale PATH entry. Keep the change log first: it is
 the record of what went wrong, and it is the one thing worth keeping.
 
 ```powershell
-New-Item -ItemType Directory "$env:LOCALAPPDATA\openunltd-history" -Force | Out-Null
-Copy-Item "$env:LOCALAPPDATA\openunltd\changes.md" "$env:LOCALAPPDATA\openunltd-history\changes-manual.md" -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:LOCALAPPDATA\openunltd" -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory "$env:LOCALAPPDATA\cooly-history" -Force | Out-Null
+Copy-Item "$env:LOCALAPPDATA\cooly\changes.md" "$env:LOCALAPPDATA\cooly-history\changes-manual.md" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\cooly" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\opencode-unlimited" -Recurse -Force -ErrorAction SilentlyContinue
 
 $old = [Environment]::GetEnvironmentVariable('Path','User')
-$keep = ($old -split ';' | Where-Object { $_ -and ($_ -notmatch 'opencode-unlimited\\bin') -and ($_ -notmatch 'openunltd\\') }) -join ';'
+$keep = ($old -split ';' | Where-Object { $_ -and ($_ -notmatch 'opencode-unlimited\\bin') -and ($_ -notmatch 'cooly\\') }) -join ';'
 [Environment]::SetEnvironmentVariable('Path', $keep, 'User')
 ```
 
@@ -168,7 +168,7 @@ This product never deletes the registration, so there is nothing to re-register.
 
 **The pane says LANE OFF.**
 That is the normal state when OpenCode was started without the launcher. Nothing
-is broken and nothing needs resetting. Start it through `openunltd.exe`, or
+is broken and nothing needs resetting. Start it through `cooly.exe`, or
 ignore it.
 
 **A terminal inside OpenCode cannot reach the internet after OpenCode closed.**
@@ -203,9 +203,9 @@ the journal tells the script to disconnect it; without a journal, check
 All four should hold:
 
 ```powershell
-Get-Process openunltd* -ErrorAction SilentlyContinue        # nothing
+Get-Process cooly* -ErrorAction SilentlyContinue        # nothing
 Get-NetTCPConnection -LocalPort 41987,41988 -State Listen  # nothing
-Test-Path "$env:LOCALAPPDATA\openunltd"                    # False
+Test-Path "$env:LOCALAPPDATA\cooly"                    # False
 warp-cli status                                            # Disconnected after a lane session
 ```
 
@@ -218,7 +218,7 @@ warp-cli status                                            # Disconnected after 
   stopped by the reset.
 - `opencode.json`, always. `service.json` is only ever cleaned of the old
   product's proxy keys, after a backup; nothing else in it is changed.
-- `%LOCALAPPDATA%\openunltd-dev\`, the developer folder with the throwaway
+- `%LOCALAPPDATA%\Cooly-dev\`, the developer folder with the throwaway
   account note. It is outside the product and the reset leaves it alone.
 - WARP's registration, mode, scope and service state. The reset can call
   `connect`; it never starts or stops the service.

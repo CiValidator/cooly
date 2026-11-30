@@ -5,7 +5,7 @@ happens. It exists for one situation: the machine is stuck and nobody remembers
 what was touched. One entry names the exact location, the value before, the value
 after, and the command that undoes it.
 
-The live file is `%LOCALAPPDATA%\openunltd\changes.md`. This file in the
+The live file is `%LOCALAPPDATA%\cooly\changes.md`. This file in the
 repository is the template and the format definition. The installer copies it
 into the product folder once and never overwrites a log that has entries.
 
@@ -23,7 +23,7 @@ into the product folder once and never overwrites a log that has entries.
 
 The `location` values are the strings to search on the internet: for example
 `127.0.0.1:41987`, `CloudflareWARP`, `warp-cli disconnect`,
-`%LOCALAPPDATA%\openunltd`, or the exact Windows error text.
+`%LOCALAPPDATA%\cooly`, or the exact Windows error text.
 
 ## Rules
 
@@ -50,7 +50,7 @@ The `location` values are the strings to search on the internet: for example
   log is evidence, not a gate. The one exception is the installer, which refuses
   to continue if it cannot create the log.
 - Before `reset.ps1` deletes the product folder, it copies this file to
-  `%LOCALAPPDATA%\openunltd-history\changes-<timestamp>.md`, so the evidence
+  `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the evidence
   survives a reset. `-KeepLogs` keeps the live file in place instead.
 
 ## Fields

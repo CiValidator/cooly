@@ -1,4 +1,4 @@
-# open-unltd rewrite — plan for review
+# cooly rewrite — plan for review
 
 > **Status: history plus runbook.** Sections 0–10 below are the early plan and
 > are kept for context only. Where they disagree with `proposal.md`, the
@@ -85,7 +85,7 @@ rejected regardless of feature value.
    connections direct within 15 seconds. No admin rights and no config edit are
    needed to restore connectivity.
 4. **The watchdog is outside the thing it watches.** Three independent layers:
-   daemon goroutine, `openunltd.exe --snoop` scheduled task, and a plugin timer.
+   daemon goroutine, `cooly.exe --snoop` scheduled task, and a plugin timer.
    Each can clear the bypass latch without the other two.
 5. **Only OpenCode hosts are pinned to WARP, and provider traffic does not use
    the proxy at all.** `NO_PROXY` includes every configured provider baseURL host
@@ -100,7 +100,7 @@ rejected regardless of feature value.
    PID it guessed. The new daemon owns its child processes and stops them by
    handle; the plugin stops only the daemon PID it spawned.
 8. **Every control call is idempotent and logged** to
-   `%LOCALAPPDATA%\openunltd\lane\daemon.log` with a request id the pane can show.
+   `%LOCALAPPDATA%\cooly\lane\daemon.log` with a request id the pane can show.
 
 ## 3. The snoopdog (fail-open watchdog)
 
@@ -200,8 +200,8 @@ README.md
 LICENSE                     MIT
 .gitignore                  session dumps, keys, build output, lane state
 app/
-  go.mod                    module github.com/<user>/open-unltd
-  cmd/openunltd/main.go     daemon, --snoop, --ctl, --version
+  go.mod                    module github.com/<user>/cooly
+  cmd/cooly/main.go     daemon, --snoop, --ctl, --version
   internal/config/          paths, atomic JSON, env handling
   internal/warp/            warp-cli wrapper, /64, hop, rotate, repair
   internal/lane/            HTTP/CONNECT proxy, host routing, egress modes
@@ -223,7 +223,7 @@ plugin/
 install/
   install.mjs               refuses while OpenCode runs, copies dist + exe
   uninstall.mjs             removes tasks, rule, files; verifies
-  openunltd.ps1             task registration helper
+  cooly.ps1             task registration helper
 snapshot/                   old install + recovered source (reference only)
 docs/POSTMORTEM.md          section 0 expanded with evidence lines
 ```
@@ -231,7 +231,7 @@ docs/POSTMORTEM.md          section 0 expanded with evidence lines
 ## 5. The daemon contract
 
 Loopback only, no auth beyond a random token written to
-`%LOCALAPPDATA%\openunltd\lane\token` (mode 0600). Ports:
+`%LOCALAPPDATA%\cooly\lane\token` (mode 0600). Ports:
 
 - `41987` proxy (fixed, OpenCode config already points here)
 - `41988` control API (`127.0.0.1` only)
@@ -261,11 +261,11 @@ phase's proof is quoted in the PR/commit body.
 
 ### Phase 1 — skeleton and state (0.5 day)
 
-- Go module, `config` paths mirroring today (`%LOCALAPPDATA%\openunltd\...`),
+- Go module, `config` paths mirroring today (`%LOCALAPPDATA%\cooly\...`),
   atomic JSON write, rolling logs, `--version` carrying git hash + build time.
 - `--ctl state` prints the snapshot without starting the proxy.
 
-Proof: `go build ./... && go test ./...`; `openunltd.exe --ctl state` on a clean
+Proof: `go build ./... && go test ./...`; `cooly.exe --ctl state` on a clean
 machine prints a snapshot with `proxy: stopped`.
 
 ### Phase 2 — WARP adapter (1 day)
@@ -278,7 +278,7 @@ machine prints a snapshot with `proxy: stopped`.
 - Windows adapter address read via `GetAdaptersAddresses`-equivalent; fall back to
   parsing `warp-cli` output, never to a hardcoded interface name.
 
-Proof: `openunltd.exe --ctl warp-hop` twice returns two different `/64`s and the
+Proof: `cooly.exe --ctl warp-hop` twice returns two different `/64`s and the
 old `/64` is blacklisted for the next attempt; `warp-cli status` still reports
 connected.
 
@@ -346,8 +346,8 @@ from Task Manager and watch the chip go `bypass` then `recovered`.
 ### Phase 7 — installer (0.5 day)
 
 - `install.mjs` detects running OpenCode and exits 2 with instructions.
-- Copies `plugin/dist` and `app/openunltd.exe` to
-  `%LOCALAPPDATA%\openunltd\plugins\open-unltd\`.
+- Copies `plugin/dist` and `app/cooly.exe` to
+  `%LOCALAPPDATA%\cooly\plugins\cooly\`.
 - Registers exactly one plugin path, backup first, idempotent, `--check`.
 - Optional tasks and firewall only with explicit flags.
 - `uninstall.mjs` removes everything it created and verifies, exit non-zero if not.
@@ -384,7 +384,7 @@ Proof: fresh clone + `install/install.mjs` on a clean VM gets a working chip.
 
 ## 9. GitHub
 
-Repo name: `open-unltd`. Private until the trip test passes, then public if you
+Repo name: `cooly`. Private until the trip test passes, then public if you
 want. Publish is a separate explicit step; this plan does not push anything.
 Before the first push: `.gitignore` covers `proxy.json`, `yo.json`,
 `**/opencode.json`, `**/service.json`, `*.exe`, `*.log`, `snapshot/`, and lane
@@ -392,7 +392,7 @@ state. The 12 provider keys visible in the dumps must be rotated regardless.
 
 ## 10. Decisions I need from you
 
-1. Repo owner: `Yash-Awasthi/open-unltd` (public) or a new private repo?
+1. Repo owner: `Yash-Awasthi/cooly` (public) or a new private repo?
 2. Keep the old Python upstream untouched as the reference, or vendor only the
    parts the Go daemon needs (warp-cli orchestration)?
 3. Firewall kill switch: keep as opt-in, or drop it entirely since the snoopdog
@@ -433,7 +433,7 @@ Run this at the start of every session. It writes nothing.
    - `Test-Path "$env:LOCALAPPDATA\Programs\ai.opencode.desktop\OpenCode.exe"`
    - `warp-cli --json status` (read-only)
    - `Get-NetTCPConnection -LocalPort 41987,41988 -State Listen`
-   - `Get-Process openunltd* -ErrorAction SilentlyContinue`
+   - `Get-Process cooly* -ErrorAction SilentlyContinue`
 5. Report the checks in one short table, then ask for the phase. Nothing else.
 
 At the end of every session, leave the tree committed and pushed, and write the
@@ -449,11 +449,11 @@ These are settled. A session does not re-ask them and does not invent new ones.
 | Item | Value |
 | --- | --- |
 | Go module | `github.com/CiValidator/cooly` |
-| Product folder | `%LOCALAPPDATA%\openunltd\` |
-| Binaries | one `openunltd.exe`; modes `--child`, `--reaper <pid>`, `--version`, `--log-level` |
+| Product folder | `%LOCALAPPDATA%\cooly\` |
+| Binaries | one `cooly.exe`; modes `--child`, `--reaper <pid>`, `--version`, `--log-level` |
 | Proxy listener | `127.0.0.1:41987`, IPv4, loopback only |
 | Control listener | `127.0.0.1:41988`, token required |
-| Token file | `%LOCALAPPDATA%\openunltd\token`, 32 random bytes, lowercase hex, current-user ACL only, deleted at exit |
+| Token file | `%LOCALAPPDATA%\cooly\token`, 32 random bytes, lowercase hex, current-user ACL only, deleted at exit |
 | `state.json` | `version, state, pid, started_at, listen, last_probe, rotation, wall_pause_until` |
 | Journal | fields in `proposal.md` §6, "Journal schema" |
 | Log line | `2026-12-01T01:02:03.004Z LEVEL component message` |
@@ -529,7 +529,7 @@ Goal: a process that owns nothing but its own state, and can prove it.
 Checklist:
 
 - [ ] `go.mod` at `child/` with module path from R1; stdlib only.
-- [ ] `cmd/openunltd/main.go`: flag parsing for `--child`, `--version`,
+- [ ] `cmd/cooly/main.go`: flag parsing for `--child`, `--version`,
       `--log-level`; `--reaper <pid>` accepted but exits with "not implemented"
       until phase 8.
 - [ ] `internal/config`: product path, atomic JSON write (temp file + rename),
@@ -551,12 +551,12 @@ Proof, only when told to run it:
 cd child
 go build ./...
 go vet ./...
-.\openunltd.exe --version
-Start-Process .\openunltd.exe -ArgumentList '--child'
-$token = Get-Content "$env:LOCALAPPDATA\openunltd\token" -Raw
+.\cooly.exe --version
+Start-Process .\cooly.exe -ArgumentList '--child'
+$token = Get-Content "$env:LOCALAPPDATA\cooly\token" -Raw
 Invoke-RestMethod -Uri http://127.0.0.1:41988/health -Headers @{ Authorization = "Bearer $token" }
-Get-Content "$env:LOCALAPPDATA\openunltd\journal.json" -Raw
-Start-Process .\openunltd.exe -ArgumentList '--child' -Wait   # expect exit 2
+Get-Content "$env:LOCALAPPDATA\cooly\journal.json" -Raw
+Start-Process .\cooly.exe -ArgumentList '--child' -Wait   # expect exit 2
 ```
 
 Expect: version string with the commit, a health object with `state: running`,
@@ -594,7 +594,7 @@ Proof, only when told to run it:
 
 ```powershell
 # in one window
-.\openunltd.exe --child
+.\cooly.exe --child
 # in another, with the lane env set by hand
 curl.exe -x http://127.0.0.1:41987 https://opencode.ai/cdn-cgi/trace
 curl.exe https://opencode.ai/cdn-cgi/trace
@@ -634,7 +634,7 @@ Proof, only when told to run it, and only with explicit permission to disconnect
 WARP for 20 s:
 
 ```powershell
-.\openunltd.exe --child
+.\cooly.exe --child
 warp-cli disconnect
 # immediately, within 15 s
 curl.exe -x http://127.0.0.1:41987 https://opencode.ai/cdn-cgi/trace
@@ -672,7 +672,7 @@ Checklist, in order:
 Proof, only when told to run it:
 
 ```powershell
-.\openunltd.exe --child
+.\cooly.exe --child
 # manual rotation twice, ten minutes apart
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:41988/control `
   -Headers @{ Authorization = "Bearer $token" } -Body '{"action":"rotate_now"}'
@@ -703,7 +703,7 @@ Checklist:
 - [ ] Health rows with inline `fix` and `fix_label`; every action calls
       `POST /control` and renders the reply verbatim.
 - [ ] 3 s poll plus manual refresh; confirmation modal for rotate, stop, restart.
-- [ ] Without a child the pane is inert and says "lane off: launch with openunltd".
+- [ ] Without a child the pane is inert and says "lane off: launch with cooly".
 
 Proof, only when told to run it:
 
@@ -731,7 +731,7 @@ Checklist:
 
 - [ ] Refuse when `OpenCode.exe` or `opencode-cli.exe serve --service` is running,
       exit `2`, print what to close. `--force` refused too.
-- [ ] Copy the binary and reset files into `%LOCALAPPDATA%\openunltd\`.
+- [ ] Copy the binary and reset files into `%LOCALAPPDATA%\cooly\`.
 - [ ] Write the first `changes.md` entry before the first binary copy; refuse if
       it cannot.
 - [ ] Store `opencode.json` and `service.json` hashes in `baseline\`.
@@ -745,9 +745,9 @@ Proof, only when told to run it:
 .\install\install.ps1      # expect exit 2 and no change
 # after closing it
 .\install\install.ps1
-Get-ChildItem "$env:LOCALAPPDATA\openunltd"
+Get-ChildItem "$env:LOCALAPPDATA\cooly"
 .\install\uninstall.ps1
-Test-Path "$env:LOCALAPPDATA\openunltd"   # expect False
+Test-Path "$env:LOCALAPPDATA\cooly"   # expect False
 ```
 
 Expect: the first run refuses; the second installs; uninstall leaves no product
@@ -781,14 +781,14 @@ Checklist:
 Proof, only when told to run it:
 
 ```powershell
-.\openunltd.exe
+.\cooly.exe
 # use OpenCode, then close the process (not just the window)
 warp-cli --json status          # expect Disconnected within 20 s
 # repeat, then kill the launcher
-Stop-Process -Name openunltd -Force
+Stop-Process -Name cooly -Force
 Start-Sleep -Seconds 21
 warp-cli --json status          # expect Disconnected
-Get-Content "$env:LOCALAPPDATA\openunltd\journal.json" -Raw
+Get-Content "$env:LOCALAPPDATA\cooly\journal.json" -Raw
 ```
 
 Expect: both endings leave `Disconnected`, the journal says `session_end: true`
@@ -830,7 +830,7 @@ Nothing in a phase is allowed to leave the machine worse than it found it. If
 the session is lost:
 
 1. New session runs R0.
-2. Read `%LOCALAPPDATA%\openunltd\journal.json` and `changes.md` if they exist.
+2. Read `%LOCALAPPDATA%\cooly\journal.json` and `changes.md` if they exist.
    An entry with `phase: start` and no `phase: end` names the last change.
 3. If WARP is `Connected` and the journal is not clean, the reset is the right
    move; if WARP is `Connected` and the journal says clean, leave it.

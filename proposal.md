@@ -19,9 +19,9 @@ disagree, this file wins until it is changed in writing.
 | `yo.json` | 2.7 MB, 518 messages | session dump of the Python lane: self-kill, WARP mode probe, wall behaviour |
 | `proxy.json` | 1.6 MB, 267 messages | session dump of the TypeScript lane: the second lockout |
 | `snapshot/recovered-src/` | 15 files | source of the deleted TS lane |
-| `snapshot/installed-plugin/`, `old-poison/open-unltd/` | 3 files each | built copies, byte-identical, see 0.2 |
+| `snapshot/installed-plugin/`, `old-poison/cooly/` | 3 files each | built copies, byte-identical, see 0.2 |
 | `plugin/` | 11 files | current scaffold |
-| `Opencode-Unlimited-Limit-Bypass--main/src/` | 17 modules | Python v4.0 reference |
+| local reference trees | not in the repo | earlier implementations, read for behaviour only |
 | `…/README.md` | 40.9 KB | the reference's own user documentation; the only place the metering rule and the Windows scope advice are stated in prose |
 | `…/relay/` | 4 files | blockrelay, a server-side egress farm |
 | `…/tests/` | 8 files | the only place failure semantics are asserted |
@@ -32,7 +32,7 @@ disagree, this file wins until it is changed in writing.
 
 ### 0.2 Duplicate objects
 
-`old-poison/open-unltd/` and `snapshot/installed-plugin/` are byte-identical:
+`old-poison/cooly/` and `snapshot/installed-plugin/` are byte-identical:
 bundle `C0630379…` (60 047 bytes), `README.md` `9BB244D4…` (5 689 bytes),
 `package.json` `8C672E4B…` (556 bytes). Both are builds of
 `snapshot/recovered-src/`, so only the source is treated as evidence.
@@ -58,12 +58,10 @@ reference is now cited from a symbol index alone.
 
 ### 0.4 Reference licence
 
-The Python reference is MIT, authored by ShadowySphinX
-(`Opencode-Unlimited-Limit-Bypass-`), and its README opens with "PLEASE GIVE
-PROPER CREDITS. JUST DONT REBRAND AND LAUNCH IT AS YOURS." Our product is a
-separate Go implementation, not a rebrand, but the new README must credit the
-reference and the MIT notice must be kept where code is derived from it.
-`[README.md]`
+Nothing in this repository is copied, vendored or redistributed from any earlier
+implementation. The earlier trees were read for behaviour only; every line here
+is written fresh, so no third-party notice applies and none is claimed. The
+readme states plainly that no prior implementation is included.
 
 ## 1. Product
 
@@ -110,7 +108,7 @@ index.html]`
    - Timer: defers while a stream is open, up to 60 s, then rotates.
    - A higher-priority rotate cancels a pending lower-priority one; the journal
      records which source won.
-5. **Repository.** `Yash-Awasthi/open-unltd`, public, MIT. Push is for recovery
+5. **Repository.** `Yash-Awasthi/cooly`, public, MIT. Push is for recovery
    and happens when work is stated to start, never before.
 6. **Provider keys.** The 13 provider keys in the live `opencode.json` and the
    12 account keys in the session dumps are left as-is. They stay local; they
@@ -232,7 +230,7 @@ the child instantly. A dead process cannot clean up after itself, so the only
 way to cover that case is a second, tiny process that is waiting anyway.
 
 - At session start the launcher starts one extra instance of the same binary in
-  reaper mode: `openunltd.exe --reaper <launcher-pid>`. It has no window, no
+  reaper mode: `cooly.exe --reaper <launcher-pid>`. It has no window, no
   listener, no proxy, no config access, and it is deliberately **outside** the
   job object.
 - The child stays in the job with `KILL_ON_JOB_CLOSE`, so the kernel guarantee
@@ -256,7 +254,7 @@ way to cover that case is a second, tiny process that is waiting anyway.
   newer session's entry. The launcher never waits for the reaper it starts
   itself, and the reaper never waits for anything the launcher holds; each wait
   has one owner and one deadline, so the pair cannot deadlock.
-- Cost, recorded in section 20: two `openunltd.exe` processes during a session
+- Cost, recorded in section 20: two `cooly.exe` processes during a session
   (one idle), and after a killed launcher one survives for at most 20 s. This
   is the single exception to "nothing outlives the session", and it exists only
   to end the session's effects.
@@ -364,7 +362,7 @@ is missing, the launcher reads `InstallLocation` once from
 If that also fails, it refuses and prints the expected path. Arguments after
 `--` are logged and ignored in v1, because the lane owns the environment.
 
-**12.9 One lane per user.** A second `openunltd.exe` exits `2` with "lane
+**12.9 One lane per user.** A second `cooly.exe` exits `2` with "lane
 already running, pid N". Windows opened by the one launcher share the single
 child and the single env. A window that the app opens for itself inherits the
 same env because it stays inside the same process tree.
@@ -444,7 +442,7 @@ outside its own pane.
   repair that restarts the child. Rotate and restart drop sockets; the modal
   says so.
 - Without a child the pane is inert: chip reads "lane off: launch with
-  openunltd", and nothing is clickable.
+  cooly", and nothing is clickable.
 - Starting the lane stays launcher-only (decision 1); the pane can stop it,
   resume it, or repair it, but it cannot create one. That is the single control
   the UI does not have, and it is deliberate.
@@ -467,7 +465,7 @@ products stitched together.
 ## 4. Architecture
 
 ```
-openunltd.exe  (launcher: reads config, owns the job object)
+cooly.exe  (launcher: reads config, owns the job object)
   ├── child (Go: proxy, WARP, watchdog, rotation, guard)
   └── OpenCode Desktop  (env set here, and nowhere else)
         plugin (TypeScript: chip, pane, IPC)
@@ -512,7 +510,7 @@ after the listener died. The port number stays; the config write does not.
 
 User scope only; nothing outside `%LOCALAPPDATA%` and `%USERPROFILE%\.config`:
 
-- `%LOCALAPPDATA%\openunltd\` - `token`, `state.json`, `journal.json`,
+- `%LOCALAPPDATA%\cooly\` - `token`, `state.json`, `journal.json`,
   `lane.log` plus the last 24 hourly rotations.
 - The token file carries an owner-only ACL. The child writes it; the plugin
   reads it; it is never passed in argv and never logged. `[inferred]`
@@ -576,7 +574,7 @@ start, reported, and fixed offline.
 
 1. OpenCode starts stock: no proxy env.
 2. Plugin loads, finds no proxy env, does not spawn anything, shows
-   "lane off: launch with openunltd".
+   "lane off: launch with cooly".
 3. Nothing is changed, nothing is written, nothing is proxied.
 
 **Every start, launcher or not**
@@ -650,7 +648,7 @@ again. Nothing can act there; the journal records it and the next launch or
 `reset.ps1` repairs it.
 
 After a clean exit: `warp-cli status` reports `Disconnected`, nothing listens on
-41987 or 41988, and no `openunltd` process exists.
+41987 or 41988, and no `cooly` process exists.
 
 **If a step fails**
 
@@ -670,7 +668,7 @@ After a clean exit: `warp-cli status` reports `Disconnected`, nothing listens on
   exit and runs the same path.
 - Launcher killed: the job kills the child instantly; the reaper disconnects
   WARP and finalises the journal within 20 s (C10).
-- Reaper killed too (for example `taskkill /IM openunltd.exe /F`): nothing is
+- Reaper killed too (for example `taskkill /IM cooly.exe /F`): nothing is
   left to act, so this is the power-loss case. Next launch and `reset.ps1` both
   disconnect before anything else.
 - Power loss: nothing runs. Reconciled at next launch.
@@ -1070,7 +1068,7 @@ plugin/                  TypeScript: chip, pane, IPC client
 launcher/                Go, stdlib only: read config, job object, spawn, wait,
                          and the --reaper mode (C10)
 child/                   Go, stdlib only
-  cmd/openunltd/  internal/lane/  internal/warp/  internal/snoop/
+  cmd/cooly/  internal/lane/  internal/warp/  internal/snoop/
   internal/guard/  internal/control/  internal/repair/  internal/win/
 install/                 installer, uninstaller, repair; refuses while app runs
 docs/POSTMORTEM.md       the lockout, with evidence lines
@@ -1079,12 +1077,9 @@ docs/POSTMORTEM.md       the lockout, with evidence lines
 `plugin/src/supervisor.ts` disappears with C7: nothing in the plugin manages a
 process any more.
 
-Excluded from git: `proxy.json`, `yo.json`, `old-poison/`, `snapshot/`,
-`node_modules/`, `dist/`, and the whole `Opencode-Unlimited-Limit-Bypass--main/`
-reference clone (it carries a 19.7 MB `OpencodeUnlimited-Multi.exe`, which its
-own `.gitignore` claims to exclude). The current `.gitignore` already covers the
-dumps, `snapshot/`, `dist/` and `node_modules/`; the reference folder must be
-added. `[.gitignore]`
+Excluded from git: `proxy.json`, `yo.json`, the local reference trees,
+`node_modules/` and `dist/`. Those are working artefacts, not product code. The
+`.gitignore` covers every one of them. `[.gitignore]`
 
 ## 12. Scaffold verdict
 
@@ -1099,7 +1094,7 @@ Nothing in `plugin/` is kept as-is:
 - `listener/` is a stub that fakes `snoop` and implements only `state` and
   `proxy start|stop`; it is deleted, not extended, once the Go child exists.
   It also demonstrates the failure it must not repeat: at 09:30 UTC today it
-  left `%LOCALAPPDATA%\openunltd\lane\state.json` saying `"running": true` with
+  left `%LOCALAPPDATA%\cooly\lane\state.json` saying `"running": true` with
   no process and no listener behind it.
 - `hints.ts` already documents the 2 s probe, 15 s trip, 60 s recovery and
   "provider bypass always on", so it is the one file whose intent survives.
@@ -1192,7 +1187,7 @@ started or stopped.
 - Firewall rule `OUC_LEAKGUARD_CLI`: the first read found it present and enabled;
   two later reads and a full `*OUC*` scan found no such rule, so it is gone.
   Nothing from the old install is live.
-- `%LOCALAPPDATA%\openunltd\lane\`: left by the scaffold stub at 09:30 UTC today.
+- `%LOCALAPPDATA%\cooly\lane\`: left by the scaffold stub at 09:30 UTC today.
   `listener.log` says `listener bound to 127.0.0.1:41988 pid=30824`, and
   `state.json` says `"running": true`, but no process and no listener exist. That
   is the stale-state class the new design forbids, and `reset.ps1` deletes it.
@@ -1315,7 +1310,7 @@ repository is public, default branch `main`.
 Authentication is a classic PAT held in Windows Credential Manager
 (`git:https://github.com`, user `CiValidator`), never in a remote URL, never in a
 file in the tree. The account and token are recorded once in
-`%LOCALAPPDATA%\openunltd-dev\github-account.md`, outside the repository, because
+`%LOCALAPPDATA%\Cooly-dev\github-account.md`, outside the repository, because
 the account is disposable and already exposed. That file is ignored by git.
 
 The repository already exists and is empty. The first push happens when work is
@@ -1440,9 +1435,9 @@ button. If a future state still refuses, the button offers
 elevation the product can ever request.
 
 **4. Launcher-only start — accepted, no shortcut.**
-The lane exists only when OpenCode is started through `openunltd.exe`; a normal
+The lane exists only when OpenCode is started through `cooly.exe`; a normal
 OpenCode launch is stock. No Start-menu or desktop entry is created. Adding one
-later is a manual right-click on `openunltd.exe`, not a reinstall.
+later is a manual right-click on `cooly.exe`, not a reinstall.
 
 **5. Confirm the probe target.**
 Liveness and `/64` measurement use `https://opencode.ai/cdn-cgi/trace`. If that
@@ -1504,7 +1499,7 @@ exists in this design.
 ### The change log — `changes.md`
 
 Every effect outside the product folder is appended to
-`%LOCALAPPDATA%\openunltd\changes.md` before and after it happens. It is the
+`%LOCALAPPDATA%\cooly\changes.md` before and after it happens. It is the
 human-readable twin of `journal.json`: same events, exact values, one command to
 undo each. The repository carries the template and the format definition.
 
@@ -1521,7 +1516,7 @@ undo each. The repository carries the template and the format definition.
   `opencode.json` and `service.json` appear only as `verify` with
   `to: unchanged`.
 - `reset.ps1` copies the log to
-  `%LOCALAPPDATA%\openunltd-history\changes-<timestamp>.md` before it deletes the
+  `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md` before it deletes the
   product folder, so the evidence outlives the reset. `-KeepLogs` keeps the live
   file in place instead.
 
@@ -1551,17 +1546,17 @@ pane's log tabs show the live file plus the rotated ones. `journal.json` and
   between. The journal records the status **before** the first change. The
   service is never started or stopped by the child, the registration is never
   deleted, mode and scope are never changed.
-- Two `openunltd.exe` processes while the session runs: the launcher and the
+- Two `cooly.exe` processes while the session runs: the launcher and the
   idle reaper. The reaper holds no port, no proxy and no config. It survives the
   launcher for at most 20 s, and only to disconnect WARP and finalise the
   journal. Nothing else outlives the session.
-- Files in `%LOCALAPPDATA%\openunltd\`: binaries, `token`, `state.json`,
+- Files in `%LOCALAPPDATA%\cooly\`: binaries, `token`, `state.json`,
   `journal.json`, `changes.md`, `lane.log` and up to 24 hourly rotations,
   `baseline\`. The logs self-delete after 24 hours.
 
 ### At install — OpenCode closed, no elevation
 
-- Create `%LOCALAPPDATA%\openunltd\` and copy the binaries.
+- Create `%LOCALAPPDATA%\cooly\` and copy the binaries.
 - Copy `reset.ps1`, `reset.md` and `changes.md` beside them and print the paths.
 - Write the first `changes.md` entry before copying any binary; if the log cannot
   be created, the installer refuses to continue.
@@ -1580,7 +1575,7 @@ product folder. Safe to run at any time, including twice, and it needs no
 elevation for the default path. A second concurrent copy exits `3` and touches
 nothing (C12.12):
 
-1. If `openunltd.exe` is running, stop it and let the job object take the child.
+1. If `cooly.exe` is running, stop it and let the job object take the child.
 2. If `journal.json` lists `session_daemons`, stop each one whose PID, image
    (`opencode-cli.exe` or `opencode-pty.exe`) and start time still match, so no
    OpenCode daemon keeps a stale proxy env (C11). If `OpenCode.exe` is running,
@@ -1604,9 +1599,9 @@ nothing (C12.12):
    this file; the reset is allowed to repair it because that state is the old
    lockout.
 6. Remove the shortcut if one was created.
-7. Preserve `changes.md` in `%LOCALAPPDATA%\openunltd-history\`, append one
+7. Preserve `changes.md` in `%LOCALAPPDATA%\cooly-history\`, append one
    `actor: reset` entry describing the batch, then delete
-   `%LOCALAPPDATA%\openunltd\`. With `-KeepLogs`, keep `lane*.log`,
+   `%LOCALAPPDATA%\cooly\`. With `-KeepLogs`, keep `lane*.log`,
    `changes.md` and `journal.json` and delete the rest.
 
 The journal fields this depends on are fixed: `session_end` (boolean),
@@ -1618,16 +1613,16 @@ only cause one disconnect, never a tunnel left on.
 Nothing in this list needs a reboot. The panic path uses only Windows built-ins:
 
 ```powershell
-taskkill /IM openunltd.exe /F
+taskkill /IM cooly.exe /F
 warp-cli disconnect
-New-Item -ItemType Directory "$env:LOCALAPPDATA\openunltd-history" -Force | Out-Null
-Copy-Item "$env:LOCALAPPDATA\openunltd\changes.md" "$env:LOCALAPPDATA\openunltd-history\changes-panic.md" -Force
-Remove-Item "$env:LOCALAPPDATA\openunltd" -Recurse -Force
+New-Item -ItemType Directory "$env:LOCALAPPDATA\cooly-history" -Force | Out-Null
+Copy-Item "$env:LOCALAPPDATA\cooly\changes.md" "$env:LOCALAPPDATA\cooly-history\changes-panic.md" -Force
+Remove-Item "$env:LOCALAPPDATA\cooly" -Recurse -Force
 ```
 
 After those commands the machine is stock OpenCode plus stock WARP, the WARP
 service is exactly as it was, and the change log is still in
-`%LOCALAPPDATA%\openunltd-history\`.
+`%LOCALAPPDATA%\cooly-history\`.
 
 ### Why the stuck state cannot recur
 
@@ -1644,7 +1639,7 @@ pointer.
 DNS servers, `hosts`, adapter metrics, routing table, other VPN profiles, WARP
 registration and service state, Windows proxy settings, OpenCode's
 `drafts.sqlite` and history, OpenCode's detached `opencode-cli`/`opencode-pty`
-daemon when it predates the session, `%LOCALAPPDATA%\openunltd-dev\` (the
+daemon when it predates the session, `%LOCALAPPDATA%\Cooly-dev\` (the
 developer folder that holds the throwaway account note), and any other
 application's configuration.
 

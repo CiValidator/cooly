@@ -67,7 +67,7 @@ export interface PaneProps {
 
 export type ToggleAction = 'auto_resume' | 'auto_rotate' | 'strict' | 'verbose_logs'
 
-const INERT_TEXT = 'lane off: launch with openunltd'
+const INERT_TEXT = 'lane off: launch with cooly'
 
 const ACTIONS: ReadonlyArray<{
   action: ControlAction

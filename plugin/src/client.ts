@@ -1,5 +1,5 @@
 /**
- * Typed client for the openunltd child control API.
+ * Typed client for the cooly child control API.
  *
  * One request per call, three-second deadline, no retries. The child owns every
  * socket and every action; this module only reads the token file and speaks
@@ -158,14 +158,14 @@ function mapResult<T, U>(
   return result.ok ? success(map(result.value)) : result
 }
 
-/** `%LOCALAPPDATA%\openunltd\token`, with an os.homedir fallback. */
+/** `%LOCALAPPDATA%\cooly\token`, with an os.homedir fallback. */
 function tokenFile(): string {
   const os = require('node:os')
   const path = require('node:path')
   const env = (globalThis as any).process?.env ?? {}
   const base =
     env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
-  return path.join(base, 'openunltd', 'token')
+  return path.join(base, 'cooly', 'token')
 }
 
 function readToken(): ClientResult<string> {

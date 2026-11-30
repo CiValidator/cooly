@@ -1,5 +1,5 @@
 /**
- * open-unltd plugin entry for OpenCode Desktop.
+ * cooly plugin entry for OpenCode Desktop.
  *
  * The plugin owns the UI and the listener lifecycle. All networking lives in the
  * detached listener child (src/listener/index.ts), spawned by the supervisor.
@@ -14,7 +14,7 @@ import * as client from './client'
 import { mark, nowSeconds, dirs, readJson, writeJson } from './core'
 
 export const Lane = Ipc.define({
-  id: 'openunltd-lane',
+  id: 'cooly-lane',
   state: {
     running: false,
     proxy: false,

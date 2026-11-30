@@ -48,7 +48,7 @@ readiness path and no plain-text probe endpoint.
 The child writes a control token to
 
 ```
-%LOCALAPPDATA%\openunltd\token
+%LOCALAPPDATA%\cooly\token
 ```
 
 at start, before `41988` begins listening, and deletes it at exit. The file
@@ -525,7 +525,7 @@ Writing rules that the recovery layers depend on:
   has no listener, no proxy and no health endpoint, and it never connects WARP.
 - **Pane:** reads the token once, then `GET /health` every 3 s, `GET /warp` on
   demand, and acts only through `POST /control` and `POST /repair`. Without a
-  child it says "lane off: launch with openunltd" and nothing is clickable.
+  child it says "lane off: launch with cooly" and nothing is clickable.
 
 ## 12. Process contract
 

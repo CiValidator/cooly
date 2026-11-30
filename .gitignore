@@ -20,21 +20,22 @@ github-account.md
 
 # reference trees, kept locally only
 old-poison/
-Opencode-Unlimited-Limit-Bypass--main/
+snapshot/
+ref-old/
 
 # lane runtime state
 .lane/
 *.log
 
 # build output
-app/openunltd.exe
+app/cooly.exe
 app/*.exe
 app/dist/
 plugin/dist/
 plugin/node_modules/
 node_modules/
 
-# old install snapshot is reference only; uncomment to commit it
+# old install snapshot is reference only
 snapshot/
 
 # os / editor
