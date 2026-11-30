@@ -136,6 +136,11 @@ func (l *Log) forget(id string) {
 func (l *Log) append(e entry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// The lock lives beside the log, so the folder has to exist first.
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		l.warnf("changes dir: %v", err)
+		return
+	}
 	release, ok := l.lock()
 	defer release()
 	if !ok && !l.warned {
@@ -145,10 +150,6 @@ func (l *Log) append(e entry) {
 	line, err := json.Marshal(e)
 	if err != nil {
 		l.warnf("changes marshal: %v", err)
-		return
-	}
-	if err := os.MkdirAll(l.dir, 0o700); err != nil {
-		l.warnf("changes dir: %v", err)
 		return
 	}
 	if err := l.rotate(); err != nil {

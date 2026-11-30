@@ -421,6 +421,18 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
 
     const end = await status(true)
     if (end.status !== 'connected') {
+      // The last attempt may have failed before reconnecting. One last connect
+      // is what keeps a rotation from ending with the machine offline.
+      if (await connectWithin(ROTATE_TIMEOUT_MS)) {
+        await sleep(SETTLE_MS)
+        const seen = (await egress()).prefix
+        if (seen !== null && !avoid.has(seen)) {
+          log.info('warp', `rotation recovered a fresh ${seen} after ${attempts} attempt(s)`)
+          return { ok: true, result: 'fresh', prefix: seen, previous, attempts }
+        }
+        if (seen !== null) sawPrefix = seen
+        return { ok: false, result: 'reused', prefix: sawPrefix, previous, attempts }
+      }
       return { ok: false, result: 'down', prefix: sawPrefix, previous, attempts }
     }
     if (sawPrefix === null) {

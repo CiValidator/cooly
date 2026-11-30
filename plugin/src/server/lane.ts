@@ -219,11 +219,27 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         fix: null,
         fix_label: 'Install Cloudflare WARP',
       })
+    } else if (cached !== null && cached.status === 'unknown') {
+      list.push({
+        id: 'warp_unknown',
+        level: 'warn',
+        title: 'WARP answered with output this build cannot classify',
+        fix: 'repair_warp',
+        fix_label: FIX_LABEL.repair_warp,
+      })
+    } else if (cached !== null && cached.status === 'not_running') {
+      list.push({
+        id: 'warp_daemon',
+        level: 'bad',
+        title: 'The WARP daemon is not answering',
+        fix: 'open_warp_app',
+        fix_label: FIX_LABEL.open_warp_app,
+      })
     } else if (cached !== null && cached.status !== 'connected') {
       list.push({
         id: 'warp_disconnected',
-        level: cached.status === 'unknown' ? 'warn' : 'bad',
-        title: `WARP reports ${cached.status}`,
+        level: 'bad',
+        title: 'WARP reports disconnected',
         fix: 'connect_warp',
         fix_label: FIX_LABEL.connect_warp,
       })
@@ -573,6 +589,10 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   const doFix = async (fix: FixId): Promise<boolean> => {
+    // A rotation owns the tunnel; a second changer would fight the ladder.
+    if (rotating && (fix === 'connect_warp' || fix === 'repair_warp' || fix === 'reroll_edge' || fix === 'restart_lane')) {
+      return false
+    }
     switch (fix) {
       case 'restart_proxy':
         return bindProxy('fix restart_proxy')
@@ -589,6 +609,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         return warp.connect()
       }
       case 'reroll_edge': {
+        if (rotating) return false
         const before = warp.prefix()
         const outcome = await warp.rotate({ avoid: guard.blacklist.values(), previous: before })
         if (outcome.ok) {
@@ -644,6 +665,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
   const repairLadder = async (): Promise<RepairReply> => {
     if (repairing) throw new Error('repair in progress')
+    if (rotating) throw new Error('rotation in progress')
     repairing = true
     await warp.status(true)
     const entered = Date.now()

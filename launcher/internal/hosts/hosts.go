@@ -12,8 +12,17 @@ import (
 	"strings"
 )
 
-// Builtin is always bypassed even when the config cannot be read.
-const Builtin = "api.tokenrouter.com"
+// Builtins are always bypassed even when the config cannot be read: provider
+// and OpenCode hosts must never depend on the lane.
+var builtins = []string{
+	"api.tokenrouter.com",
+	"opencode.ai",
+	"api.opencode.ai",
+	"zen.opencode.ai",
+	"models.opencode.ai",
+	"www.cloudflare.com",
+	"cloudflare.com",
+}
 
 var loopback = []string{"127.0.0.1", "localhost", "::1", "41987", "41988"}
 
@@ -61,7 +70,9 @@ func Load(configPath string) (List, error) {
 		}
 	}
 	sort.Strings(entries)
-	add(Builtin)
+	for _, h := range builtins {
+		add(h)
+	}
 	for _, h := range loopback {
 		add(h)
 	}

@@ -151,12 +151,31 @@ func parseJSON(out string) (string, bool) {
 		return Unknown, false
 	}
 	var v struct {
-		Status string `json:"status"`
+		Connected *bool  `json:"connected"`
+		Status    string `json:"status"`
+		Text      string `json:"text"`
+		State     string `json:"state"`
 	}
 	if err := json.Unmarshal([]byte(out[i:j+1]), &v); err != nil {
 		return Unknown, false
 	}
-	return parse(v.Status)
+	// This build answers with a boolean, where the word "connected" also appears
+	// in `"connected": false`; the boolean is the fact.
+	if v.Connected != nil {
+		if *v.Connected {
+			return Connected, true
+		}
+		return Disconnected, true
+	}
+	for _, text := range []string{v.Status, v.Text, v.State} {
+		if text == "" {
+			continue
+		}
+		if s, ok := parse(text); ok {
+			return s, true
+		}
+	}
+	return Unknown, false
 }
 
 // parse maps English words to a status. Unmatched text is Unknown.
@@ -174,7 +193,7 @@ func parse(text string) (string, bool) {
 		return Reconnecting, true
 	case strings.Contains(s, "connecting"):
 		return Connecting, true
-	case strings.Contains(s, "disconnected"):
+	case strings.Contains(s, "not connected"), strings.Contains(s, "disconnected"):
 		return Disconnected, true
 	case strings.Contains(s, "connected"):
 		return Connected, true

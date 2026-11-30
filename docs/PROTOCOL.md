@@ -114,8 +114,9 @@ working lane and a direct start that cannot bind changes nothing.
 `NO_PROXY` always contains `127.0.0.1`, `localhost`, `::1`, every provider host
 derived from `opencode.json` (`providers.*.settings.baseURL` and the built-in
 `api.tokenrouter.com`, `opencode.ai`, `api.opencode.ai`, `zen.opencode.ai` and
-`models.opencode.ai`), and `41987`, `41988`. Provider traffic therefore never
-enters the proxy. That is a routing rule, not a preference.
+`models.opencode.ai`), the two egress-trace hosts `www.cloudflare.com` and
+`cloudflare.com`, and `41987`, `41988`. Provider traffic therefore never enters
+the proxy. That is a routing rule, not a preference.
 
 The one exception is `strict`, which is off by default. While it is on, the
 plugin removes the provider hosts from `NO_PROXY` and uses the same list for its
@@ -355,6 +356,8 @@ Failure cases, each with a stated status:
 - `rotate_now` while a rotation is already running: `409` with
   `{"error":"busy","detail":"rotation in progress"}`; the running rotation is
   not disturbed and no second one is queued.
+- `repair_everything` while a rotation is running: `409`, same shape, because a
+  repair must not fight the ladder for the tunnel.
 - `resume_now` while a rotation is running: `409`, same shape.
 - `restart_lane` while the lane is already `stopping`: `409`.
 - `repair_everything` while a repair is running: `409` (section 8).
