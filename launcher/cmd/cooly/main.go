@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -128,12 +129,21 @@ type session struct {
 	job            *win.Job
 }
 
-func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
+func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) {
 	s := &session{
 		log: log,
 		jr:  journal.New(config.JournalPath()),
 		ch:  changes.New(config.Dir(), "launcher", log),
 	}
+	// A panic still has to put WARP back and remove the token, or the next
+	// start inherits a broken session.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("launcher panic: %v", r)
+			s.undo()
+			code = exitBootstrap
+		}
+	}()
 
 	statusBefore := warp.Unknown
 	if status, err := warp.Status(context.Background()); err != nil {
@@ -196,8 +206,7 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
 
 	if noLaunch {
 		log.Infof("no-launch requested; not starting OpenCode")
-		s.end()
-		return exitOK
+		return s.end()
 	}
 
 	if fi, err := os.Stat(openCodePath); err != nil {
@@ -225,7 +234,20 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) int {
 	log.Infof("OpenCode started pid=%d", cmd.Process.Pid)
 	startReaper(log)
 
+	// Ctrl-C must reach the same verified shutdown as a normal child exit.
 	stop := make(chan struct{})
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt)
+	defer signal.Stop(interrupted)
+	go func() {
+		select {
+		case <-interrupted:
+			log.Infof("interrupt received; stopping OpenCode")
+			_ = cmd.Process.Kill()
+		case <-stop:
+		}
+	}()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -261,6 +283,12 @@ func (s *session) bootstrapFail(msg string, err error) int {
 	} else {
 		s.log.Errorf("%s", msg)
 	}
+	s.undo()
+	return exitBootstrap
+}
+
+// undo is the shared recovery path for bootstrap failures and panics.
+func (s *session) undo() {
 	if s.journalStarted {
 		endedAt := time.Now().UTC()
 		_ = s.jr.MarkEndedAt(endedAt)
@@ -280,7 +308,6 @@ func (s *session) bootstrapFail(msg string, err error) int {
 		_ = s.job.Close()
 		s.job = nil
 	}
-	return exitBootstrap
 }
 
 // end runs the shutdown path and returns 0 only for a verified disconnect.
@@ -527,10 +554,7 @@ func runReaper(launcherPID int, level string) int {
 		log.Infof("reaper disconnect verified")
 	}
 
-	tokenErr := config.RemoveToken()
-	if tokenErr != nil {
-		log.Warnf("remove token: %v", tokenErr)
-	}
+	tokenErr := error(nil)
 	freeProxy := portFree(config.ProxyPort)
 	freeControl := portFree(config.ControlPort)
 	if !freeProxy || !freeControl {
@@ -542,6 +566,14 @@ func runReaper(launcherPID int, level string) int {
 		log.Errorf("journal rewrite: %v", werr)
 	} else if !written {
 		log.Warnf("journal generation changed; rewrite skipped")
+	}
+	// Only the session that still owns this generation may remove its token; a
+	// newer launcher writes a fresh one and must keep it.
+	if werr == nil && written {
+		tokenErr = config.RemoveToken()
+		if tokenErr != nil {
+			log.Warnf("remove token: %v", tokenErr)
+		}
 	}
 	log.Infof("reaper done warp=%v ports_free=%t,%t token_removed=%t forced_reset=%t",
 		left, freeProxy, freeControl, tokenErr == nil, written)

@@ -1,10 +1,23 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
-import { readFileSync } from 'node:fs'
+// The renderer never reaches this file: only the Electron main process calls
+// `call`. The node builtin is required at call time so the bundle itself stays
+// loadable in a renderer without node integration.
 import { CONTROL_PORT } from '../shared/contract'
 import { tokenPath } from '../shared/paths'
 
 const BASE = `http://127.0.0.1:${CONTROL_PORT}`
 const TIMEOUT_MS = 3000
+
+declare const require: (id: string) => unknown
+
+function readToken(): string {
+  try {
+    const fs = require('node:fs') as typeof import('node:fs')
+    return fs.readFileSync(tokenPath(), 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
 
 export interface CallResult {
   status: number
@@ -16,12 +29,8 @@ export interface CallResult {
  * call it makes lands here first.
  */
 export async function call(route: string, method: 'GET' | 'POST', body?: string): Promise<CallResult> {
-  let token = ''
-  try {
-    token = readFileSync(tokenPath(), 'utf8').trim()
-  } catch {
-    return { status: 0, body: { error: 'no_token' } }
-  }
+  const token = readToken()
+  if (token === '') return { status: 0, body: { error: 'no_token' } }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {

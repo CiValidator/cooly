@@ -60,7 +60,7 @@ let warp: WarpView = {}
 let logText = ''
 let message = ''
 let busy = false
-const mounted = new Set<() => void>()
+const mounted = new Map<() => void, HTMLElement>()
 let timer: ReturnType<typeof setInterval> | null = null
 let polling = false
 
@@ -78,7 +78,7 @@ async function poll(use: UseCooly): Promise<void> {
   if (live.status !== 'active' || !live.value) {
     health = {}
     warp = {}
-    for (const paint of mounted) paint()
+    for (const paint of mounted.keys()) paint()
     return
   }
   polling = true
@@ -93,7 +93,7 @@ async function poll(use: UseCooly): Promise<void> {
   } finally {
     polling = false
   }
-  for (const paint of mounted) paint()
+  for (const paint of mounted.keys()) paint()
 }
 
 function refresh(use: UseCooly): void {
@@ -104,7 +104,7 @@ async function post(use: UseCooly, body: Record<string, unknown>): Promise<void>
   const live = use()
   if (live.status !== 'active' || !live.value) return
   busy = true
-  for (const paint of mounted) paint()
+  for (const paint of mounted.keys()) paint()
   try {
     const reply = await live.value.control(JSON.stringify(body))
     const parsed = parse<{ message?: string; detail?: string; error?: string }>(reply)
@@ -173,7 +173,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     const seconds = parseDuration(timedInput.value)
     if (!isValidSeconds(seconds)) {
       message = 'timed rotate needs 60 s to 24 h'
-      for (const paint of mounted) paint()
+      for (const paint of mounted.keys()) paint()
       return
     }
     void post(use, { action: 'auto_rotate', on: true, seconds })
@@ -247,7 +247,12 @@ export function mountPanel(use: UseCooly): HTMLElement {
       row.append(text)
       if (issue.fix) {
         const fix = issue.fix
-        row.append(button(doc, issue.fix_label ?? 'Fix', () => void post(use, { action: 'apply_fix', fix })))
+        row.append(
+          button(doc, issue.fix_label ?? fix, () => {
+            if (fix === 'restart_lane' && !window.confirm('Restart the lane? Live responses will drop.')) return
+            void post(use, { action: 'apply_fix', fix })
+          }),
+        )
       }
       issues.append(row)
     }
@@ -306,31 +311,49 @@ export function mountPanel(use: UseCooly): HTMLElement {
     button(doc, 'Diagnostics', () => {
       const live = use()
       if (live.status !== 'active' || !live.value) return
-      void live.value.control(JSON.stringify({ action: 'copy_diagnostics' })).then(reply => {
-        const parsed = parse<{ diagnostics?: string }>(reply)
-        diagnostics.style.display = 'block'
-        diagnostics.value = parsed?.diagnostics ?? reply
-        diagnostics.select()
-      })
+      void live.value
+        .control(JSON.stringify({ action: 'copy_diagnostics' }))
+        .then((reply) => {
+          const parsed = parse<{ diagnostics?: string }>(reply)
+          diagnostics.style.display = 'block'
+          diagnostics.value = parsed?.diagnostics ?? reply
+          diagnostics.select()
+        })
+        .catch((err: unknown) => {
+          message = err instanceof Error ? err.message : 'diagnostics failed'
+          for (const paint of mounted.keys()) paint()
+        })
     }),
     button(doc, 'Copy log', () => {
       if (logText === '') return
       void navigator.clipboard?.writeText(logText)
       message = 'log copied'
-      for (const paint of mounted) paint()
+      for (const paint of mounted.keys()) paint()
     }),
   )
 
   paint()
-  subscribe(paint, use)
+  subscribe(paint, use, root)
   return root
 }
 
-/** One timer for every mounted surface; the first subscriber starts it. */
-function subscribe(paint: () => void, use: UseCooly): void {
-  mounted.add(paint)
+/** One timer for every mounted surface; the first subscriber starts it, and it
+ * stops once no mounted element is still attached to the document.
+ */
+function subscribe(paint: () => void, use: UseCooly, root: HTMLElement): void {
+  mounted.set(paint, root)
   if (timer) return
-  timer = setInterval(() => refresh(use), REFRESH_MS)
+  timer = setInterval(() => {
+    for (const [fn, el] of mounted) {
+      if (!el.isConnected) mounted.delete(fn)
+    }
+    if (mounted.size === 0 && timer !== null) {
+      clearInterval(timer)
+      timer = null
+      return
+    }
+    refresh(use)
+  }, REFRESH_MS)
   refresh(use)
 }
 
@@ -371,7 +394,7 @@ export function headerView(use: UseCooly): HTMLElement {
   }
 
   paint()
-  subscribe(paint, use)
+  subscribe(paint, use, root)
   return root
 }
 

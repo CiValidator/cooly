@@ -7,13 +7,13 @@ import { readFileSync } from 'node:fs'
 // list on purpose, which is what lets the gate refuse instead.
 const BUILTIN_PROVIDER_HOSTS: readonly string[] = [
   'api.tokenrouter.com',
-  'www.cloudflare.com',
-  'cloudflare.com',
   'opencode.ai',
   'api.opencode.ai',
   'zen.opencode.ai',
   'models.opencode.ai',
 ]
+// The egress trace never depends on the lane, in strict mode either.
+const TRACE_HOSTS: readonly string[] = ['www.cloudflare.com', 'cloudflare.com']
 const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '41987', '41988']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -113,9 +113,17 @@ export function providerHosts(configPath: string): string[] {
   return unique([...BUILTIN_PROVIDER_HOSTS, ...sorted(found)])
 }
 
-/** The comma-separated NO_PROXY value: built-ins first, then the rest sorted. */
-export function bypassList(hosts: string[]): string {
-  const builtins = unique([...LOOPBACK_HOSTS, ...BUILTIN_PROVIDER_HOSTS])
+/**
+ * The comma-separated NO_PROXY value: fixed entries first, then the rest sorted.
+ * `includeProviders` is false only in strict mode, where provider hosts must
+ * reach the listener so the gate can refuse them.
+ */
+export function bypassList(hosts: string[], includeProviders = true): string {
+  const builtins = unique([
+    ...LOOPBACK_HOSTS,
+    ...TRACE_HOSTS,
+    ...(includeProviders ? BUILTIN_PROVIDER_HOSTS : []),
+  ])
   const fixed = new Set(builtins)
   const rest = sorted(unique(hosts).filter((host) => !fixed.has(host)))
   return [...builtins, ...rest].join(',')

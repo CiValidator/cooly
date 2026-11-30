@@ -1,46 +1,64 @@
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import type { TokenPath } from './contract'
+/**
+ * Paths are resolved with runtime `require` so this module can be loaded by the
+ * desktop renderer, where node builtins are absent. The main process and the CLI
+ * still have them, so every caller works unchanged.
+ */
+declare const require: (id: string) => unknown
 
 const APP_DIR = 'cooly'
+
+function node<T>(id: string): T {
+  return (require as (name: string) => T)(id)
+}
+
+function joinPath(...parts: string[]): string {
+  return node<typeof import('node:path')>('node:path').join(...parts)
+}
+
+function home(): string {
+  return node<typeof import('node:os')>('node:os').homedir()
+}
+
+function exists(path: string): boolean {
+  return node<typeof import('node:fs')>('node:fs').existsSync(path)
+}
 
 function localAppData(): string {
   const fromEnv = process.env.LOCALAPPDATA
   if (fromEnv && fromEnv.trim().length > 0) return fromEnv
-  return join(homedir(), 'AppData', 'Local')
+  return joinPath(home(), 'AppData', 'Local')
 }
 
 export function coolyRoot(): string {
-  return join(localAppData(), APP_DIR)
+  return joinPath(localAppData(), APP_DIR)
 }
 
-export function tokenPath(): TokenPath {
-  return join(coolyRoot(), 'token')
+export function tokenPath(): string {
+  return joinPath(coolyRoot(), 'token')
 }
 
 export function statePath(): string {
-  return join(coolyRoot(), 'state.json')
+  return joinPath(coolyRoot(), 'state.json')
 }
 
 export function journalPath(): string {
-  return join(coolyRoot(), 'journal.json')
+  return joinPath(coolyRoot(), 'journal.json')
 }
 
 export function changesPath(): string {
-  return join(coolyRoot(), 'changes.md')
+  return joinPath(coolyRoot(), 'changes.md')
 }
 
 export function logsDir(): string {
-  return join(coolyRoot(), 'logs')
+  return joinPath(coolyRoot(), 'logs')
 }
 
 export function laneLogPath(): string {
-  return join(logsDir(), 'lane.log')
+  return joinPath(logsDir(), 'lane.log')
 }
 
 export function launcherLogPath(): string {
-  return join(logsDir(), 'launcher.log')
+  return joinPath(logsDir(), 'launcher.log')
 }
 
 /**
@@ -49,12 +67,12 @@ export function launcherLogPath(): string {
  */
 export function opencodeLogPath(): string {
   const candidates = [
-    join(homedir(), '.local', 'share', 'opencode', 'log', 'opencode.log'),
-    join(localAppData(), 'opencode', 'log', 'opencode.log'),
-    join(homedir(), '.config', 'opencode', 'log', 'opencode.log'),
+    joinPath(home(), '.local', 'share', 'opencode', 'log', 'opencode.log'),
+    joinPath(localAppData(), 'opencode', 'log', 'opencode.log'),
+    joinPath(home(), '.config', 'opencode', 'log', 'opencode.log'),
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (exists(candidate)) return candidate
   }
   return candidates[0] ?? ''
 }

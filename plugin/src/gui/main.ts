@@ -12,8 +12,16 @@ interface MainContext {
   onCleanup?(fn: () => void | Promise<void>): void
 }
 
+/** The host can evaluate main twice on reload; the bridge is registered once. */
+let registered = false
+
 export function main(ctx: unknown): void {
   const c = ctx as MainContext | undefined
+  if (registered) return
+  registered = true
+  c?.onCleanup?.(() => {
+    registered = false
+  })
 
   const json = async (route: string, method: 'GET' | 'POST', body?: string) => {
     const result = await call(route, method, body)

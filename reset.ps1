@@ -417,7 +417,11 @@ if (-not (Test-Path $servicePath)) {
                     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
                     $backup = $servicePath + '.bak-' + $stamp
                     Copy-Item $servicePath $backup -Force -ErrorAction Stop
-                    [IO.File]::WriteAllText($servicePath, $clean, (New-Object System.Text.UTF8Encoding($false)))
+                    # A reader holding the live file makes a direct write land
+                    # half-way; temp plus replace keeps the JSON whole.
+                    $temporary = $servicePath + '.tmp'
+                    [IO.File]::WriteAllText($temporary, $clean, (New-Object System.Text.UTF8Encoding($false)))
+                    Move-Item -LiteralPath $temporary -Destination $servicePath -Force -ErrorAction Stop
                     Write-Ok ('proxy keys removed; backup at ' + $backup)
                 } catch {
                     Write-Warn ('could not repair service.json: ' + $_.Exception.Message)
@@ -458,25 +462,30 @@ foreach ($shortcut in $shortcuts) {
 if (-not $shortcutFound) { Write-Skip 'no product shortcut found' }
 
 Write-Section 'change log'
-$changesFile = Join-Path $root 'changes.md'
 $script:preserved = $null
-if (Test-Path $changesFile) {
+# Rotated archives are part of the record too; the live file alone would lose
+# everything older than the last megabyte.
+$changesFiles = @(Get-ChildItem -LiteralPath $root -Filter 'changes*.md' -File -ErrorAction SilentlyContinue)
+if ($changesFiles.Count -gt 0) {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
-    $changesCopy = Join-Path $history ('changes-' + $stamp + '.md')
-    Invoke-Step ('preserve ' + $changesFile + ' as ' + $changesCopy) {
+    Invoke-Step ('preserve ' + $changesFiles.Count + ' change log file(s) in ' + $history) {
         try {
             if (-not (Test-Path $history)) { New-Item -ItemType Directory -Path $history -Force | Out-Null }
-            Copy-Item $changesFile $changesCopy -Force -ErrorAction Stop
-            $script:preserved = $changesCopy
-            Write-Ok ('kept ' + $changesCopy)
+            foreach ($file in $changesFiles) {
+                $changesCopy = Join-Path $history ('changes-' + $stamp + '-' + $file.Name)
+                Copy-Item $file.FullName $changesCopy -Force -ErrorAction Stop
+                Write-Ok ('kept ' + $changesCopy)
+                if ($file.Name -eq 'changes.md') { $script:preserved = $changesCopy }
+            }
+            if (-not $script:preserved) { $script:preserved = $history }
         } catch {
-            Write-Warn ('could not preserve changes.md: ' + $_.Exception.Message)
+            Write-Warn ('could not preserve the change logs: ' + $_.Exception.Message)
         }
     }
 } else {
-    Write-Skip 'no changes.md to preserve'
+    Write-Skip 'no changes log to preserve'
 }
-if ($DryRun -and (Test-Path $changesFile)) { $script:preserved = 'planned' }
+if ($DryRun -and $changesFiles.Count -gt 0) { $script:preserved = 'planned' }
 
 Write-Section 'files'
 if (Test-Path $root) {
@@ -524,7 +533,8 @@ $pathBeforeCount = 0
 $pathAfterCount = 0
 $script:pathBackup = $null
 if ($userPath) {
-    $parts = $userPath -split ';'
+    # Empty segments are not entries; filtering them first keeps the counts honest.
+    $parts = @($userPath -split ';' | Where-Object { $_ })
     $keep = @($parts | Where-Object {
         if (-not $_) { return $false }
         $lower = $_.ToLower()
@@ -556,42 +566,6 @@ if ($userPath) {
     }
 } else {
     Write-Skip 'no user PATH to inspect'
-}
-
-if ($script:preserved) {
-    $statusAfterLog = Get-WarpStatus $warp
-    $folderOutcome = if ($KeepLogs) { 'kept, records only' } else { 'removed' }
-    $pathFrom = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathBeforeCount + ' entries' } else { '' }
-    $pathTo = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathAfterCount + ' entries' } else { '' }
-    $pathLocation = if ($pathBeforeCount -gt 0) { '; HKCU user Path' } else { '' }
-    $pathRevert = if ($script:pathBackup) {
-        'restore the user Path value from ' + $script:pathBackup + '; service.json has a .bak copy; every other action is a removal'
-    } else {
-        'nothing to undo; the reset only removes what the product added, and service.json keeps a .bak copy'
-    }
-    Invoke-Step 'append the reset entry to the preserved change log' {
-        try {
-            $now = (Get-Date).ToUniversalTime()
-            # One JSON line, the ten fields in the documented order, because every
-            # reader parses a line on its own and stops at the first bad one.
-            $entry = [pscustomobject][ordered]@{
-                id       = 'c-' + $now.ToString('yyyyMMddTHHmmss') + '-' + (Get-Random -Minimum 0 -Maximum 65536).ToString('x4')
-                phase    = 'end'
-                time     = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-                actor    = 'reset'
-                action   = 'return the machine to stock OpenCode plus stock WARP'
-                from     = 'WARP ' + $statusBefore + '; recorded daemons ' + $sessionDaemons.Count + '; OpenCode running ' + $appRunning + $pathFrom
-                to       = 'WARP ' + $statusAfterLog + '; product folder ' + $folderOutcome + $pathTo
-                location = $root + '; ' + $servicePath + '; WARP tunnel' + $pathLocation
-                revert   = $pathRevert
-                result   = $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' })
-            } | ConvertTo-Json -Compress
-            [IO.File]::AppendAllText($script:preserved, $entry + "`n", (New-Object System.Text.UTF8Encoding($false)))
-            Write-Ok 'reset entry appended'
-        } catch {
-            Write-Warn ('could not append the reset entry: ' + $_.Exception.Message)
-        }
-    }
 }
 
 Write-Section 'legacy firewall rule'
@@ -662,6 +636,50 @@ else { Write-Warn ('process still running: ' + (($remaining | ForEach-Object { $
 
 $statusAfter = Get-WarpStatus (Get-WarpCli)
 Write-Host ('   WARP status now: ' + $statusAfter)
+
+# The entry is written last so its fields describe the machine as it was left,
+# including the legacy cleanups and the verification above.
+if ($script:preserved) {
+    $folderOutcome = if ($KeepLogs) {
+        'kept, records only'
+    } elseif (Test-Path $root) {
+        'partly removed'
+    } else {
+        'removed'
+    }
+    $pathFrom = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathBeforeCount + ' entries' } else { '' }
+    $pathTo = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathAfterCount + ' entries' } else { '' }
+    $pathLocation = if ($pathBeforeCount -gt 0) { '; HKCU user Path' } else { '' }
+    $pathRevert = if ($script:pathBackup) {
+        'restore the user Path value from ' + $script:pathBackup + '; service.json has a .bak copy; every other action is a removal'
+    } else {
+        'nothing to undo; the reset only removes what the product added, and service.json keeps a .bak copy'
+    }
+    Invoke-Step 'append the reset entry to the preserved change log' {
+        try {
+            $now = (Get-Date).ToUniversalTime()
+            # One JSON line, the ten fields in the documented order, because every
+            # reader parses a line on its own and stops at the first bad one.
+            $entry = [pscustomobject][ordered]@{
+                id       = 'c-' + $now.ToString('yyyyMMddTHHmmss') + '-' + (Get-Random -Minimum 0 -Maximum 65536).ToString('x4')
+                phase    = 'end'
+                time     = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+                actor    = 'reset'
+                action   = 'return the machine to stock OpenCode plus stock WARP'
+                from     = 'WARP ' + $statusBefore + '; recorded daemons ' + $sessionDaemons.Count + '; OpenCode running ' + $appRunning + $pathFrom
+                to       = 'WARP ' + $statusAfter + '; product folder ' + $folderOutcome + $pathTo
+                location = $root + '; ' + $servicePath + '; WARP tunnel' + $pathLocation
+                revert   = $pathRevert
+                result   = $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' })
+            } | ConvertTo-Json -Compress
+            $target = if (Test-Path -LiteralPath $script:preserved -PathType Leaf) { $script:preserved } else { Join-Path $history ('changes-' + $now.ToString('yyyyMMddTHHmmssZ') + '.md') }
+            [IO.File]::AppendAllText($target, $entry + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            Write-Ok ('reset entry appended to ' + $target)
+        } catch {
+            Write-Warn ('could not append the reset entry: ' + $_.Exception.Message)
+        }
+    }
+}
 
 Write-Section 'result'
 if ($DryRun) {

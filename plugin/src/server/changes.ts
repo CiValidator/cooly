@@ -89,12 +89,13 @@ export function createChanges(o: { dir: string; actor: string; log: Logger }): C
   }
 
   const append = (entry: ChangeEntry): void => {
-    mkdirSync(o.dir, { recursive: true })
-    const fd = takeLock()
-    if (fd === null) {
-      o.log.warn('changes', `lock timeout, appending ${entry.action} unlocked`)
-    }
+    let fd: number | null = null
     try {
+      mkdirSync(o.dir, { recursive: true })
+      fd = takeLock()
+      if (fd === null) {
+        o.log.warn('changes', `lock timeout, appending ${entry.action} unlocked`)
+      }
       rotate()
       appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
     } catch (err) {
@@ -106,7 +107,11 @@ export function createChanges(o: { dir: string; actor: string; log: Logger }): C
         } catch {
           // Already closed.
         }
-        rmSync(lock, { force: true })
+        try {
+          rmSync(lock, { force: true })
+        } catch {
+          // A stale lock is removed by the next writer.
+        }
       }
     }
   }

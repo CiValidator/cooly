@@ -29,6 +29,16 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+# reset.ps1 takes the same name, so the two never interleave on one machine.
+$installMutex = New-Object System.Threading.Mutex($false, 'Local\cooly-reset')
+$haveMutex = $false
+try { $haveMutex = $installMutex.WaitOne(0) }
+catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
+if (-not $haveMutex) {
+    Write-Host 'reset or install is already running; nothing was touched (exit 3)'
+    exit 3
+}
+
 $sourceRoot = if ($Source) { (Resolve-Path $Source).Path } else { Split-Path -Parent $PSScriptRoot }
 $root       = Join-Path $env:LOCALAPPDATA 'cooly'
 $config     = Join-Path $env:USERPROFILE '.config\opencode'
@@ -106,9 +116,14 @@ function Install-File([string]$from, [string]$to) {
         Write-Warn ('missing build output: ' + $from)
         return
     }
-    if ((Test-Path -LiteralPath $to -PathType Leaf) -and ((Get-Sha256 $from) -eq (Get-Sha256 $to))) {
-        Write-Skip ($to + ' already current')
-        return
+    if ((Test-Path -LiteralPath $to -PathType Leaf)) {
+        $same = $false
+        # A locked or unreadable file is not proof of being current.
+        try { $same = (Get-Sha256 $from) -eq (Get-Sha256 $to) } catch { $same = $false }
+        if ($same) {
+            Write-Skip ($to + ' already current')
+            return
+        }
     }
     if ($DryRun) {
         Write-Plan ('copy ' + $from + ' -> ' + $to)
@@ -137,6 +152,26 @@ if ($DryRun) { Write-Host 'mode:   dry run, nothing will be changed' }
 Write-Section 'plugin'
 Install-File (Join-Path $sourceRoot 'plugin\dist\server.js') (Join-Path $pluginDir 'server.js')
 Install-File (Join-Path $sourceRoot 'plugin\dist\gui.cjs')   (Join-Path $pluginDir 'gui-experimental.cjs')
+
+# An earlier install shape left a package.json behind. Its presence changes how
+# the loader resolves the GUI bundle, so it is removed rather than ignored.
+$staleManifest = Join-Path $pluginDir 'package.json'
+if (Test-Path -LiteralPath $staleManifest -PathType Leaf) {
+    if ($DryRun) {
+        Write-Plan ('remove stale ' + $staleManifest)
+    } else {
+        $id = New-ChangeId
+        Add-Change $id 'start' 'remove stale plugin manifest' 'present' 'absent' $staleManifest 'reinstall the old file' 'pending'
+        try {
+            Remove-Item -LiteralPath $staleManifest -Force -ErrorAction Stop
+            Write-Ok ('removed stale ' + $staleManifest)
+            Add-Change $id 'end' 'remove stale plugin manifest' 'present' 'absent' $staleManifest 'reinstall the old file' 'ok'
+        } catch {
+            Write-Warn ('could not remove ' + $staleManifest + ': ' + $_.Exception.Message)
+            Add-Change $id 'end' 'remove stale plugin manifest' 'present' 'absent' $staleManifest 'reinstall the old file' 'failed'
+        }
+    }
+}
 
 # The loader scans both directory names; a stale copy under the other name would
 # load twice, so it is reported rather than silently ignored.

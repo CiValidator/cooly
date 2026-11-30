@@ -138,6 +138,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let repairTimer: ReturnType<typeof setInterval> | null = null
   let rotating = false
   let repairing = false
+  let stopped = false
   let noProxy = '127.0.0.1,localhost,::1,41987,41988'
   let bypass: (host: string) => boolean = () => false
   let hostCount = 0
@@ -369,7 +370,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     // Strict keeps provider traffic inside the listener so a refusal is possible;
     // otherwise those hosts are dialled directly by the host process. The proxy
     // routes from the same list, so the environment and the route cannot disagree.
-    const list = bypassList(settings.strict ? [] : hosts)
+    const list = bypassList(settings.strict ? [] : hosts, !settings.strict)
     noProxy = list
     bypass = isBypassHost(list.split(','))
   }
@@ -387,6 +388,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     proxy = null
     const was = proxyAddr
     proxyAddr = ''
+    // While the listener is down the environment must not point at it; the
+    // rebind re-asserts it. This is the fail-open rule, not an optimisation.
+    clearLaneEnv()
     o.log.info('proxy', `closing listener ${was} (${why})`)
     const id = changes.begin('close lane listener', was, 'closed', was, 'rebind on next start')
     await current.close()
@@ -394,31 +398,40 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     persist()
   }
 
-  const bindProxy = async (why: string): Promise<boolean> => {
-    if (proxy) return true
-    const handle = createProxy({
-      log: o.log,
-      mode: () => mode,
-      isBypass: (host) => bypass(host),
-      gate: strictGate,
-      onRoute: (host, route, status, ms) => {
-        if (settings.verbose_logs) o.log.info('proxy', `${host} ${route} ${status} ${ms}ms`)
-        else o.log.debug('proxy', `${host} ${route} ${status} ${ms}ms`)
-      },
+  let binding: Promise<boolean> | null = null
+
+  const bindProxy = (why: string): Promise<boolean> => {
+    if (proxy) return Promise.resolve(true)
+    // One binder at a time: resume, repair and restart can all ask at once.
+    if (binding !== null) return binding
+    binding = (async () => {
+      const handle = createProxy({
+        log: o.log,
+        mode: () => mode,
+        isBypass: (host) => bypass(host),
+        gate: strictGate,
+        onRoute: (host, route, status, ms) => {
+          if (settings.verbose_logs) o.log.info('proxy', `${host} ${route} ${status} ${ms}ms`)
+          else o.log.debug('proxy', `${host} ${route} ${status} ${ms}ms`)
+        },
+      })
+      const id = changes.begin('bind lane listener', 'free', `127.0.0.1:${PROXY_PORT}`, `127.0.0.1:${PROXY_PORT}`, 'close the lane')
+      try {
+        await handle.listen()
+        proxy = handle
+        proxyAddr = `127.0.0.1:${handle.port}`
+        o.log.info('proxy', `listening on ${proxyAddr} (${why})`)
+        changes.end(id, 'ok')
+        return true
+      } catch (err) {
+        o.log.error('proxy', `bind failed: ${(err as Error).message}`)
+        changes.end(id, 'failed', (err as Error).message)
+        return false
+      }
+    })().finally(() => {
+      binding = null
     })
-    const id = changes.begin('bind lane listener', 'free', `127.0.0.1:${PROXY_PORT}`, `127.0.0.1:${PROXY_PORT}`, 'close the lane')
-    try {
-      await handle.listen()
-      proxy = handle
-      proxyAddr = `127.0.0.1:${handle.port}`
-      o.log.info('proxy', `listening on ${proxyAddr} (${why})`)
-      changes.end(id, 'ok')
-      return true
-    } catch (err) {
-      o.log.error('proxy', `bind failed: ${(err as Error).message}`)
-      changes.end(id, 'failed', (err as Error).message)
-      return false
-    }
+    return binding
   }
 
   /** One place that binds the control port, so a rebind cannot forget the token. */
@@ -483,12 +496,15 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       if (guard.pending.count() > 0) o.log.info('resume', 'auto-resume is off; chats stay waiting')
       return
     }
-    const due = guard.pending.take()
-    if (due.length === 0) return
+    // Taking the list stamps the attempt and clears the record. With no channel
+    // there is nothing to attempt, so the chats must stay pending for a later
+    // build that can continue them.
     if (o.resume === undefined) {
-      o.log.info('resume', `${due.length} chat(s) waiting; no supported continuation channel`)
+      if (guard.pending.count() > 0) o.log.info('resume', 'chats are waiting; no supported continuation channel')
       return
     }
+    const due = guard.pending.take()
+    if (due.length === 0) return
     for (const sessionID of due) {
       void o.resume(sessionID).then(
         (ok) => o.log.info('resume', `${sessionID} ${ok ? 'continued' : 'refused'}`),
@@ -498,7 +514,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   const startRotation = (source: RotationSource) => {
+    if (stopped) return
     if (rotating) return
+    // A manual rotation supersedes any deferred one, whatever asked for it.
+    if (source === 'manual' && deferTimer !== null) {
+      clearTimeout(deferTimer)
+      deferTimer = null
+      deferSince = 0
+    }
     if (wallLog !== null && wallLog.fresh() && source !== 'manual' && deferRotation(source)) return
     const held = holdsRotation(source)
     if (held !== null) {
@@ -516,38 +539,52 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     void (async () => {
       const before = warp.prefix()
       const changeId = changes.begin('warp rotate', before ?? 'unknown', 'fresh /64', 'tunnel', 'warp-cli connect')
-      const outcome = await warp.rotate({ avoid: guard.blacklist.values(), previous: before })
-      rotating = false
-      if (outcome.ok) {
-        if (outcome.previous !== null) guard.blacklist.add(outcome.previous)
-        guard.noteFresh(outcome.prefix)
-        rotationCount++
-        changes.end(changeId, 'ok')
-        rotation = {
-          source,
-          state: 'idle',
-          last_at: stamp(),
-          result: 'fresh',
-          cooldown_until: null,
+      try {
+        const outcome = await warp.rotate({ avoid: guard.blacklist.values(), previous: before })
+        if (outcome.ok) {
+          if (outcome.previous !== null) guard.blacklist.add(outcome.previous)
+          guard.noteFresh(outcome.prefix)
+          rotationCount++
+          changes.end(changeId, 'ok')
+          rotation = {
+            source,
+            state: 'idle',
+            last_at: stamp(),
+            result: 'fresh',
+            cooldown_until: null,
+          }
+          o.log.info('guard', `rotation ${source}: fresh ${outcome.prefix ?? '?'} after ${outcome.attempts} attempt(s)`)
+          resumePending()
+        } else {
+          changes.end(changeId, 'failed', outcome.result)
+          rotation = {
+            source,
+            state: 'idle',
+            last_at: stamp(),
+            result: outcome.result,
+            cooldown_until: new Date(Date.now() + ROTATION_FAIL_COOLDOWN_MS).toISOString(),
+          }
+          o.log.warn('guard', `rotation ${source}: ${outcome.result} after ${outcome.attempts} attempt(s)`)
         }
-        o.log.info('guard', `rotation ${source}: fresh ${outcome.prefix ?? '?'} after ${outcome.attempts} attempt(s)`)
-        resumePending()
-      } else {
-        changes.end(changeId, 'failed', outcome.result)
+      } catch (err) {
+        changes.end(changeId, 'failed', (err as Error).message)
         rotation = {
           source,
           state: 'idle',
           last_at: stamp(),
-          result: outcome.result,
+          result: 'down',
           cooldown_until: new Date(Date.now() + ROTATION_FAIL_COOLDOWN_MS).toISOString(),
         }
-        o.log.warn('guard', `rotation ${source}: ${outcome.result} after ${outcome.attempts} attempt(s)`)
+        o.log.error('guard', `rotation ${source} crashed: ${(err as Error).message}`)
+      } finally {
+        rotating = false
+        persist()
       }
-      persist()
     })()
   }
 
   const runProbe = async () => {
+    if (stopped) return
     const at = stamp()
     lastProbeAt = at
     // Keeps the status cache warm for the strict gate and the issue list.
@@ -596,23 +633,42 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     switch (fix) {
       case 'restart_proxy':
         return bindProxy('fix restart_proxy')
-      case 'rebind_port':
+      case 'rebind_port': {
         await closeProxy('fix rebind_port')
-        return bindProxy('fix rebind_port')
-      case 'connect_warp':
-        return warp.connect()
+        const ok = await bindProxy('fix rebind_port')
+        if (ok) {
+          assertLaneEnv(noProxy)
+          lnState = 'running'
+          setMode('lane', 'fix rebind_port')
+        } else {
+          enterBypass('rebind failed')
+        }
+        persist()
+        return ok
+      }
+      case 'connect_warp': {
+        const id = changes.begin('warp connect', 'unknown', 'Connected', 'tunnel', 'warp-cli disconnect')
+        const ok = await warp.connect()
+        changes.end(id, ok ? 'ok' : 'failed')
+        return ok
+      }
       case 'repair_warp': {
         const status = await warp.status(true)
         if (status.status === 'connected') return true
+        const id = changes.begin('warp repair', status.status, 'Connected', 'tunnel', 'warp-cli disconnect')
         await warp.disconnect()
         await delay(500)
-        return warp.connect()
+        const ok = await warp.connect()
+        changes.end(id, ok ? 'ok' : 'failed')
+        return ok
       }
       case 'reroll_edge': {
         if (rotating) return false
         const before = warp.prefix()
+        const id = changes.begin('warp rotate', before ?? 'unknown', 'fresh /64', 'tunnel', 'warp-cli connect')
         const outcome = await warp.rotate({ avoid: guard.blacklist.values(), previous: before })
         if (outcome.ok) {
+          changes.end(id, 'ok')
           if (outcome.previous !== null) guard.blacklist.add(outcome.previous)
           guard.noteFresh(outcome.prefix)
           rotationCount++
@@ -624,6 +680,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
             cooldown_until: null,
           }
           resumePending()
+        } else {
+          changes.end(id, 'failed', outcome.result)
         }
         return outcome.ok
       }
@@ -648,8 +706,12 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         persist()
         return bound
       }
-      case 'open_warp_app':
-        return warp.launchApp()
+      case 'open_warp_app': {
+        const id = changes.begin('launch WARP app', 'not running', 'started', 'Cloudflare WARP', 'stop Cloudflare WARP')
+        const ok = warp.launchApp()
+        changes.end(id, ok ? 'ok' : 'failed')
+        return ok
+      }
     }
   }
 
@@ -663,30 +725,41 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     return true
   }
 
+  /** Fixes that drop sockets wait out an in-flight model response once. */
+  const CLOSES_SOCKETS: ReadonlySet<FixId> = new Set(['repair_warp', 'rebind_port', 'restart_lane'])
+
   const repairLadder = async (): Promise<RepairReply> => {
     if (repairing) throw new Error('repair in progress')
     if (rotating) throw new Error('rotation in progress')
     repairing = true
     await warp.status(true)
     const entered = Date.now()
+    let waited = 0
+    const overBudget = (): boolean => Date.now() - entered - waited > REPAIR_BUDGET_MS
+    const attempted = new Set<FixId>()
     const done: RepairReply['done'] = []
     const failed: RepairReply['failed'] = []
     const manual: RepairReply['manual'] = []
     let rounds = 0
     try {
-      for (let round = 0; round < 2 && Date.now() - entered < REPAIR_BUDGET_MS; round++) {
+      for (let round = 0; round < 2 && !overBudget(); round++) {
         rounds = round + 1
         for (const fix of FIX_ORDER) {
-          if (Date.now() - entered > REPAIR_BUDGET_MS) break
+          if (overBudget()) break
+          if (attempted.has(fix)) continue
           const needed = issues().some((issue) => issue.fix === fix)
           if (!needed) continue
           if (fix === 'open_warp_app') {
             manual.push({ fix, detail: 'install or start Cloudflare WARP, then repair again' })
             continue
           }
-          if (fix === 'repair_warp' && !(await waitForIdle())) {
-            o.log.warn('repair', 'repair_warp ran while the host was still streaming')
+          if (CLOSES_SOCKETS.has(fix)) {
+            const startedWait = Date.now()
+            const idle = await waitForIdle()
+            waited += Date.now() - startedWait
+            if (!idle) o.log.warn('repair', `${fix} ran while the host was still streaming`)
           }
+          attempted.add(fix)
           try {
             const ok = await doFix(fix)
             done.push({ fix, result: ok ? 'ok' : 'skipped' })
@@ -705,6 +778,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
   /** Every 20 s: the two listeners only, never WARP and never a rotation. */
   const autoRepair = () => {
+    if (stopped) return
     if (!settings.auto_repair || repairing || rotating) return
     if (!proxy && mode === 'lane') {
       repairing = true
@@ -717,6 +791,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
             enterBypass('auto-repair could not rebind')
           }
         })
+        .catch((err: unknown) => {
+          enterBypass(`auto-repair failed: ${(err as Error).message}`)
+        })
         .finally(() => {
           repairing = false
           persist()
@@ -725,10 +802,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     }
     if (!control) {
       repairing = true
-      void openControl().finally(() => {
-        repairing = false
-        persist()
-      })
+      void openControl()
+        .catch((err: unknown) => {
+          o.log.warn('control', `rebind failed: ${(err as Error).message}`)
+        })
+        .finally(() => {
+          repairing = false
+          persist()
+        })
     }
   }
 
@@ -741,7 +822,12 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         {
           version: o.version,
           health: health(),
-          last_probe: { ...lastProbe, at: lastProbeAt },
+          last_probe: {
+            at: lastProbeAt,
+            result: lastProbe.result,
+            status: lastProbe.status,
+            latency_ms: lastProbe.latency_ms,
+          },
           settings,
           bypass: noProxy,
           blacklist: guard.blacklist.values(),
@@ -768,10 +854,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       lnState = 'running'
       setMode('lane', 'resume_now')
       if (!proxy) {
-        void bindProxy('resume_now').then((ok) => {
-          if (ok) assertLaneEnv(noProxy)
-          else enterBypass('resume bind failed')
-        })
+        void bindProxy('resume_now')
+          .then((ok) => {
+            if (ok) assertLaneEnv(noProxy)
+            else enterBypass('resume bind failed')
+          })
+          .catch((err: unknown) => {
+            enterBypass(`resume failed: ${(err as Error).message}`)
+          })
       } else {
         assertLaneEnv(noProxy)
       }
@@ -786,7 +876,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     repairEverything: repairLadder,
     applyFix: doFix,
     restartLane: () => {
-      void doFix('restart_lane')
+      void doFix('restart_lane').catch((err: unknown) => {
+        enterBypass(`restart failed: ${(err as Error).message}`)
+      })
       return reply('restart_lane', true, 'lane restarting')
     },
     warpLaunch: async () => {
@@ -838,12 +930,13 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   function scheduleRotateTimer(): void {
     if (rotateTimer) clearInterval(rotateTimer)
     rotateTimer = null
-    if (!settings.auto_rotate) return
+    if (stopped || !settings.auto_rotate) return
     rotateTimer = setInterval(() => startRotation('timer'), settings.auto_rotate_seconds * 1000)
     rotateTimer.unref?.()
   }
 
   const start = async () => {
+    stopped = false
     startedAt = Date.now()
     since = stamp()
     generation = readGeneration()
@@ -851,6 +944,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     o.log.info('lane', `start: ${hostCount} bypass host(s), generation ${generation ?? 'none'}`)
 
     const bound = await bindProxy('start')
+    // Unload can land while the bind is in flight; the socket must not outlive it.
+    if (stopped) {
+      await proxy?.close()
+      proxy = null
+      proxyAddr = ''
+      clearLaneEnv()
+      return
+    }
     if (bound) {
       assertLaneEnv(noProxy)
       lnState = 'running'
@@ -860,6 +961,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     }
 
     await openControl()
+    if (stopped) return
     persist()
     void runProbe()
     probeTimer = setInterval(() => void runProbe(), PROBE_INTERVAL_MS)
@@ -870,6 +972,10 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   const stop = async () => {
+    stopped = true
+    if (deferTimer !== null) clearTimeout(deferTimer)
+    deferTimer = null
+    deferSince = 0
     lnState = 'stopping'
     persist()
     if (probeTimer) clearInterval(probeTimer)

@@ -23,7 +23,8 @@ export function ensureToken(path: string, log?: { warn(c: string, m: string): vo
     mkdirSync(dirname(path), { recursive: true })
     const token = randomBytes(TOKEN_BYTES).toString('hex')
     const temporary = `${path}.tmp`
-    writeFileSync(temporary, token, { encoding: 'utf8', mode: 0o600 })
+    // The launcher writes one trailing newline; match it so the file has one shape.
+    writeFileSync(temporary, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
     renameSync(temporary, path)
     try {
       chmodSync(path, 0o600)

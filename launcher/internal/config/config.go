@@ -113,5 +113,8 @@ func localAppData() string {
 	if base := os.Getenv("LOCALAPPDATA"); base != "" {
 		return base
 	}
+	if home := os.Getenv("USERPROFILE"); home != "" {
+		return filepath.Join(home, "AppData", "Local")
+	}
 	return os.TempDir()
 }

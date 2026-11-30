@@ -203,7 +203,7 @@ func (l *Log) rotate() error {
 	if st.Size() < rotateSize {
 		return nil
 	}
-	name := "changes-" + time.Now().UTC().Format("20060102T150405Z") + ".md"
+	name := "changes-" + time.Now().UTC().Format("20060102T150405.000000000Z") + ".md"
 	return os.Rename(l.path(), filepath.Join(l.dir, name))
 }
 

@@ -19,6 +19,7 @@ interface SetupContext {
 
 const PANEL_ID = 'cooly'
 const TAB_ID = 'status'
+const tab = { id: TAB_ID, title: 'cooly', closable: 'hover' as const }
 
 function setup(ctx: unknown): void {
   const c = ctx as SetupContext
@@ -28,8 +29,9 @@ function setup(ctx: unknown): void {
     id: PANEL_ID,
     region: 'side',
     width: 'narrow',
+    // `open` carries tab ids, so both the panel id and its tab id count.
     list: (input: { open: readonly string[] }) =>
-      input.open.includes(PANEL_ID) ? [{ id: TAB_ID, title: 'cooly', closable: 'hover' }] : [],
+      input.open.includes(PANEL_ID) || input.open.includes(TAB_ID) ? [tab] : [],
     render: () => mountPanel(use),
   })
 
