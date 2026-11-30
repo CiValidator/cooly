@@ -18,10 +18,8 @@ github-account.md
 .env.*
 !.env.example
 
-# reference trees, kept locally only
-old-poison/
-snapshot/
-ref-old/
+# reference trees, kept locally only; nothing here is built or imported
+ref/
 
 # lane runtime state
 .lane/
@@ -36,7 +34,7 @@ plugin/node_modules/
 node_modules/
 
 # old install snapshot is reference only
-snapshot/
+ref/snapshot/
 
 # os / editor
 Thumbs.db

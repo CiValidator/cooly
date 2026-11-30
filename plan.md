@@ -1028,5 +1028,12 @@ them, reports a change without touching the file, saves the old user `Path`
 value to `cooly-history\` before removing an entry, and names that backup in the
 `revert` field of its single entry.
 
+### Reference trees
+
+`ref/old-poison/`, `ref/ref-old/` and `ref/snapshot/` hold the old trees, kept
+locally and gitignored; nothing in the build reads them. The live `plugin/` is
+not under `ref/`, because it is the product rather than evidence. Every rule
+taken from those trees is already in the code and in the sections above.
+
 **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 
