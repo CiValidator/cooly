@@ -22,6 +22,7 @@ import { createGuard, type Guard } from './guard'
 import { probeThrough, type ProbeAnswer } from './probe'
 import { assertLaneEnv, clearLaneEnv } from './env'
 import { writeState } from './state'
+import { ensureToken } from './token'
 
 const PROBE_INTERVAL_MS = 20_000
 const PROBE_TIMEOUT_MS = 10_000
@@ -394,7 +395,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       failOpen('port 41987 unavailable')
     }
 
-    control = createControl({ tokenPath: join(o.dir, 'token'), lane: controller, log: o.log, version: o.version })
+    const tokenFile = join(o.dir, 'token')
+    ensureToken(tokenFile, o.log)
+    control = createControl({ tokenPath: tokenFile, lane: controller, log: o.log, version: o.version })
     try {
       await control.listen()
     } catch (err) {

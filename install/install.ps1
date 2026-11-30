@@ -1,0 +1,104 @@
+#Requires -Version 5.1
+<#
+    install.ps1 - put the built launcher and plugin where OpenCode looks.
+
+    Copies three files and nothing else:
+      app\cooly.exe          -> %LOCALAPPDATA%\cooly\cooly.exe
+      plugin\dist\server.js  -> %USERPROFILE%\.config\opencode\plugin\cooly\server.js
+      plugin\dist\gui.cjs    -> %USERPROFILE%\.config\opencode\plugin\cooly\gui-experimental.cjs
+
+    The plugin folder deliberately gets no package.json: without a name and an
+    exports map, OpenCode's loader takes the file-name branch for the GUI bundle
+    instead of resolving a package specifier that would not exist.
+
+    Safe to run repeatedly: a file whose hash already matches is left alone.
+    No elevation, no registry, no config edit. reset.ps1 undoes all of it.
+
+    -DryRun         print every action, change nothing
+    -NoLauncher     skip the launcher copy, install the plugin only
+    -Source <path>  repository root, defaults to the parent of this script
+
+    See reset.md for the removal path.
+#>
+[CmdletBinding()]
+param(
+    [switch]$DryRun,
+    [switch]$NoLauncher,
+    [string]$Source
+)
+
+$ErrorActionPreference = 'Continue'
+
+$sourceRoot = if ($Source) { (Resolve-Path $Source).Path } else { Split-Path -Parent $PSScriptRoot }
+$root       = Join-Path $env:LOCALAPPDATA 'cooly'
+$config     = Join-Path $env:USERPROFILE '.config\opencode'
+$pluginDir  = Join-Path $config 'plugin\cooly'
+
+$script:problems = New-Object System.Collections.Generic.List[string]
+
+function Write-Section([string]$text) { Write-Host ''; Write-Host ('== ' + $text) }
+function Write-Ok([string]$text)      { Write-Host ('   ok    ' + $text) }
+function Write-Skip([string]$text)    { Write-Host ('   skip  ' + $text) }
+function Write-Plan([string]$text)    { Write-Host ('   plan  ' + $text) }
+function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $script:problems.Add($text) }
+
+function Get-Sha256([string]$path) {
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+}
+
+function Install-File([string]$from, [string]$to) {
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+        Write-Warn ('missing build output: ' + $from)
+        return
+    }
+    if ((Test-Path -LiteralPath $to -PathType Leaf) -and ((Get-Sha256 $from) -eq (Get-Sha256 $to))) {
+        Write-Skip ($to + ' already current')
+        return
+    }
+    if ($DryRun) {
+        Write-Plan ('copy ' + $from + ' -> ' + $to)
+        return
+    }
+    try {
+        $parent = Split-Path -Parent $to
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+            New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
+        }
+        Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
+        Write-Ok ('copied ' + $to)
+    } catch {
+        Write-Warn ('could not write ' + $to + ': ' + $_.Exception.Message)
+    }
+}
+
+Write-Host 'cooly install'
+Write-Host ('source: ' + $sourceRoot)
+if ($DryRun) { Write-Host 'mode:   dry run, nothing will be changed' }
+
+Write-Section 'plugin'
+Install-File (Join-Path $sourceRoot 'plugin\dist\server.js') (Join-Path $pluginDir 'server.js')
+Install-File (Join-Path $sourceRoot 'plugin\dist\gui.cjs')   (Join-Path $pluginDir 'gui-experimental.cjs')
+
+# The loader scans both directory names; a stale copy under the other name would
+# load twice, so it is reported rather than silently ignored.
+$other = Join-Path $config 'plugins\cooly'
+if (Test-Path -LiteralPath $other -PathType Container) {
+    Write-Warn ('a second plugin copy exists at ' + $other + '; remove one of the two, or the lane loads twice')
+}
+
+Write-Section 'launcher'
+if ($NoLauncher) {
+    Write-Skip 'launcher copy not requested'
+} else {
+    Install-File (Join-Path $sourceRoot 'app\cooly.exe') (Join-Path $root 'cooly.exe')
+}
+
+Write-Section 'result'
+if ($script:problems.Count -eq 0) {
+    if ($DryRun) { Write-Host '   Dry run complete. Nothing was changed.' }
+    else { Write-Host '   Done. Start cooly.exe, or start OpenCode directly.' }
+    exit 0
+}
+foreach ($problem in $script:problems) { Write-Host ('   failed ' + $problem) }
+Write-Host ('   ' + $script:problems.Count + ' step(s) failed; nothing else was touched.')
+exit 1

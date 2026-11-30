@@ -106,6 +106,11 @@ That is the whole fail-open design, and it has three rules:
    aimed at a closed port is a contract violation, and this is the only path
    that could produce one.
 
+When OpenCode is started without the launcher there is no inherited proxy
+environment. Rule 2 then does the setting as well as the checking: the plugin
+asserts the six variables after `41987` binds, so a direct start still produces a
+working lane and a direct start that cannot bind changes nothing.
+
 `NO_PROXY` always contains `127.0.0.1`, `localhost`, `::1`, every provider host
 derived from `opencode.json` (`providers.*.settings.baseURL` and the built-in
 `api.tokenrouter.com`), and `41987`, `41988`. Provider traffic therefore never
@@ -510,14 +515,15 @@ Writing rules that the recovery layers depend on:
   rewrites the journal with `forced_reset: true` and the result, and exits. It
   has no listener, no proxy and no health endpoint, and it never connects WARP.
 - **Server plugin, at activation:** reads `journal.json` for `generation` and
-  `opencode.json` for bypass hosts, binds both ports, sets
-  `state: running`, starts the probe loop and the rotation timer. At unload it
-  closes both listeners, writes `state: stopped` and replaces `process.env` proxy
-  values with nothing, so a dying lane cannot leave a live environment behind.
-- **GUI plugin:** reads the token once, then `GET /health` every 3 s, `GET /warp`
-  on demand, and acts only through `POST /control` and `POST /repair`. Without a
-  listening `41988` it says "lane off: launch with cooly" and nothing is
-  clickable.
+  `opencode.json` for bypass hosts, writes the control token if it is missing or
+  malformed, binds both ports, sets `state: running`, starts the probe loop and
+  the rotation timer. At unload it closes both listeners, writes `state: stopped`
+  and removes `process.env` proxy values, so a dying lane cannot leave a live
+  environment behind.
+- **GUI plugin:** the Electron main entry reads the token and calls `GET /health`
+  every 3 s, `GET /warp` on demand, and `POST /control` and `POST /repair` when
+  the user clicks. The renderer never reads the token and never opens a socket.
+  Without a listening `41988` the panel says "lane off" and nothing is clickable.
 
 ## 12. Launcher process contract
 
@@ -529,6 +535,7 @@ Writing rules that the recovery layers depend on:
 | `--log-level <level>` | `debug`, `info`, `warn`, `error`; default `info` |
 | `--reaper <pid>` | reaper mode for the given launcher pid; exits silently when the journal is already clean |
 | `--no-launch` | do every bootstrap step and exit without starting OpenCode, for diagnostics |
+| `--opencode <path>` | start that executable instead of the discovered `OpenCode.exe` |
 
 Exit codes that a caller may branch on:
 
@@ -542,7 +549,9 @@ Exit codes that a caller may branch on:
 Any other non-zero exit is a start refusal, and the reason is in `launcher.log`.
 
 One lane per user: one launcher, one `41987`, one `41988`, one job object. A
-second launcher exits `2` without touching the running lane.
+second launcher exits `2` without touching the running lane. Its own process id
+is written to `%LOCALAPPDATA%\cooly\launcher.pid` so that message can name a real
+pid even when the run has no other state.
 
 ## 13. `lane.log` and retention
 
@@ -589,8 +598,9 @@ For the avoidance of doubt, because the old lane failed by adding these:
 
 - No second executable beyond the launcher. The plugin process is
   `opencode-cli.exe`; there is no separate proxy, daemon, tray app or service.
-- No endpoint starts a lane. The panel can stop, resume, repair and rotate, but
-  only launching OpenCode through `cooly.exe` creates a lane.
+- No endpoint starts a lane. The panel can stop, resume, repair and rotate. The
+  lane is a plugin, so it exists whenever OpenCode runs; only `cooly.exe` adds a
+  journal, and so only it can promise a disconnect at session end.
 - No endpoint accepts a shell command, a program name, a URL to fetch, a file
   path to write, or a PID to kill as caller-supplied data. `warp_launch` is one
   fixed path inside the plugin.
@@ -600,3 +610,28 @@ For the avoidance of doubt, because the old lane failed by adding these:
   `42914` except as a read-only conflict signal.
 - No shutdown endpoint. The lane ends when its host process ends, and the
   launcher's disconnect is what makes that safe.
+
+## 15. Install layout
+
+The plugin loads from a directory, so the install is a copy and nothing else.
+`%USERPROFILE%\.config\opencode\plugin\cooly\` holds exactly two files:
+
+| File | Built from | Loaded as |
+| --- | --- | --- |
+| `server.js` | `plugin/dist/server.js` | the server plugin, default export `{ id, setup }` |
+| `gui-experimental.cjs` | `plugin/dist/gui.cjs` | the GUI bundle, default export `Plugin.define({ setup, main })` |
+
+There is no `package.json` in that folder on purpose. OpenCode's loader reads a
+`name` and an `exports` map from it when present, and then resolves
+`<name>/gui-experimental` as a package specifier; with no `package.json` it
+takes the file-name branch and looks for `gui-experimental.cjs` and
+`gui-experimental.js` beside `server` instead. The file-name branch is the one
+that works from a plain directory.
+
+The loader scans both `<config>\plugin\` and `<config>\plugins\`. Installing
+under both names would load the lane twice and the second bind fails, so exactly
+one of the two must exist. `install\install.ps1` writes the first and warns when
+the second is present. `reset.ps1` removes both.
+
+`%LOCALAPPDATA%\cooly\cooly.exe` is the launcher. Nothing is added to
+`opencode.json`, `cli.json` or `service.json`: discovery is by directory.
