@@ -3,9 +3,8 @@
 How to return this machine to stock OpenCode plus stock WARP, with or without the
 script. Read the first two sections, then use whichever path fits.
 
-Status: the product is not built yet. This file and `reset.ps1` are the contract
-for what the reset will do; they are written now so the recovery path exists
-before any code does.
+Status: the product is built. This file and `reset.ps1` are the recovery path: the
+script is the fast path, and the commands below work when it is not available.
 
 ## What this product can change
 
@@ -29,11 +28,12 @@ Only these things, and nothing outside them:
    `%USERPROFILE%\.config\opencode\plugin\cooly\`, or `plugins\cooly\` if that
    is the name the loader used. It holds the lane and the panel, and it does
    nothing unless the launcher has started a session.
-6. One data folder: `%LOCALAPPDATA%\cooly\`. It holds the control token,
-   `journal.json`, `changes.md` — an append-only log of every change, with the
-   before value, the after value and the exact location — `logs\`
-   (`launcher.log`, `lane.log` and their rotations), plus an optional shortcut
-   if that option was chosen.
+6. One data folder: `%LOCALAPPDATA%\cooly\`. It holds `cooly.exe`, the control
+   token, `journal.json`, `state.json`, `settings.json`, `launcher.pid`,
+   `changes.md` — an append-only log of every change, with the before value, the
+   after value and the exact location — `baseline\` (the config hashes the
+   installer records once), and `logs\` (`launcher.log`, `lane.log` and their
+   rotations).
 
 Nothing else. No firewall rule, no registry key, no PATH entry, no service, no
 scheduled task, no driver, no `hosts` edit, no system proxy, and no write to
@@ -59,17 +59,19 @@ Add `-DryRun` to see every action without changing anything:
 .\reset.ps1 -DryRun
 ```
 
-The script never needs elevation for the default path. It never stops OpenCode
-itself, so close OpenCode first; the lane lives inside its plugin. It exits `0`
-when the machine is clean and `1` when something still needs attention, listing
-exactly what.
+The script never needs elevation for the default path. Close OpenCode first: the
+launcher keeps OpenCode inside a kill-on-close job object, so stopping the
+launcher ends OpenCode as well. The lane itself lives in OpenCode's plugin, so a
+reset cannot leave a half-loaded lane behind. It exits `0` when the machine is
+clean and `1` when something still needs attention, listing exactly what.
 
 ## What the script does, in order
 
 1. Stops any process whose name starts with `cooly`: launcher mode first, then
    reaper mode (`--reaper <pid>`), each with the same `Wait-Process` check and a
-   warning if it will not die. With `-Force`, also leftover
-   `OpencodeUnlimited-*` processes.
+   warning if it will not die. If OpenCode is still running, it says so first:
+   the launcher holds the app in a kill-on-close job, so this step ends it too.
+   With `-Force`, also leftover `OpencodeUnlimited-*` processes.
 2. Removes the installed plugin,
    `%USERPROFILE%\.config\opencode\plugin\cooly\` or `plugins\cooly\` if that is
    the one present, and nothing else in `.config\opencode`.
@@ -86,7 +88,9 @@ exactly what.
    reconnected by hand afterwards are both left alone. With no journal at all,
    WARP is never touched.
 5. Compares `opencode.json` and `service.json` with the hashes stored in
-   `baseline\`. It reports a difference and never restores `opencode.json`.
+   `baseline\`, which the installer records once, read-only, at install time. It
+   reports a difference and never restores either file. If no hash was recorded,
+   the step says so instead of guessing.
 6. Repairs the one legacy damage the old product could do: if `service.json`
    holds `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` in either case,
    including the old shape that nests them under `env` and repeats the names in
@@ -100,9 +104,13 @@ exactly what.
    `changes.md` to
    `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the record of
    what happened survives the reset, and appends one `actor: reset` entry to
-   that copy describing the batch.
+   that copy describing the batch. The entry is one JSON line with the same ten
+   fields as every other entry, so a reader keeps working.
 9. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
-10. Removes stale user-PATH entries pointing into either folder.
+10. Removes stale user-PATH entries pointing into either folder, after saving
+    the old value to
+    `%LOCALAPPDATA%\cooly-history\path-before-reset-<timestamp>.txt`, so the
+    edit can be undone by hand.
 11. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
     in an elevated shell.
 12. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
@@ -235,14 +243,18 @@ warp-cli status                                            # Disconnected after 
 
 - OpenCode's data: `%APPDATA%\ai.opencode.desktop\`, including `drafts.sqlite`,
   settings and window state.
-- OpenCode's background service, `opencode-cli.exe` and `opencode-pty.exe`,
-  except for a daemon the journal names with a matching PID, image and start
-  time. The lane runs inside that service, so the reset never stops it
-  wholesale and never stops the app itself.
+- OpenCode's background service, `opencode-cli.exe` and `opencode-pty.exe`:
+  never stopped wholesale, only a daemon the journal names with a matching PID,
+  image and start time. Stopping the launcher does end OpenCode, because the
+  launcher keeps the app in a kill-on-close job; close OpenCode first when a
+  normal exit matters.
 - `opencode.json`, always. `service.json` is only ever cleaned of the old
   product's proxy keys, after a backup; nothing else in it is changed.
 - `%LOCALAPPDATA%\Cooly-dev\`, the developer folder with the throwaway
   account note. It is outside the product and the reset leaves it alone.
+- `%LOCALAPPDATA%\cooly-history\`, the preserved change logs and the saved
+  user-PATH value. The reset only adds to it; nothing deletes it. Remove it by
+  hand when the history is no longer wanted.
 - WARP's registration, mode, scope and service state. The reset can call
   `disconnect`; it never starts or stops the service.
 - DNS servers, `hosts`, routes, adapter settings, other VPN profiles, and

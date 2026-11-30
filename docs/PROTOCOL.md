@@ -690,6 +690,13 @@ the second is present. `reset.ps1` removes both.
 `%LOCALAPPDATA%\cooly\cooly.exe` is the launcher. Nothing is added to
 `opencode.json`, `cli.json` or `service.json`: discovery is by directory.
 
+The same folder holds `token`, `journal.json`, `state.json`, `settings.json`,
+`launcher.pid`, `changes.md` and `logs\`. The installer adds one pair,
+`baseline\opencode.json.sha256` and `baseline\service.json.sha256`, by hashing
+the two config files as found and keeping the digest inside the product folder;
+neither config is written. `reset.ps1` reads those hashes only to report that a
+config changed since install, and never restores one.
+
 ## 16. `changes.md`
 
 `%LOCALAPPDATA%\cooly\changes.md` is the audit trail for every effect outside the
@@ -725,4 +732,7 @@ file, so two processes never interleave a line. At 1 MB the file is renamed to
 product.
 
 `reset.ps1` copies the file to `%LOCALAPPDATA%\cooly-history\` before deleting the
-product folder, and `-KeepLogs` keeps it in place instead.
+product folder, and `-KeepLogs` keeps it in place instead. The reset appends one
+`actor: reset` entry, `phase: end`, to that preserved copy: the same one-line
+JSON shape with the ten fields in order, so a reader never meets a different
+format. Nothing deletes `cooly-history`; it is the surviving record.

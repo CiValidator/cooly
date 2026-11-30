@@ -1,5 +1,5 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SettingsView } from '../shared/contract'
 
@@ -50,8 +50,18 @@ export function loadSettings(dir: string): Settings {
 
 /** Write through a temporary file so a crash cannot leave half a setting file. */
 export function saveSettings(dir: string, settings: Settings): void {
+  mkdirSync(dir, { recursive: true })
   const target = settingsPath(dir)
-  const temporary = `${target}.tmp`
+  const temporary = `${target}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
-  renameSync(temporary, target)
+  // A reader holding the destination makes rename fail on Windows; retry briefly.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      renameSync(temporary, target)
+      return
+    } catch {
+      // Same rule as the journal and state.json: bounded retries, no wait loop.
+    }
+  }
+  rmSync(temporary, { force: true })
 }

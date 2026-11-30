@@ -152,6 +152,38 @@ if ($NoLauncher) {
     Install-File (Join-Path $sourceRoot 'app\cooly.exe') (Join-Path $root 'cooly.exe')
 }
 
+# The reset compares these hashes to prove the product did not write the two
+# config files. Recorded once, read-only, and stored inside the product folder.
+function Save-Baseline([string]$name, [string]$livePath) {
+    if (-not (Test-Path -LiteralPath $livePath -PathType Leaf)) {
+        Write-Skip ($name + ' not present; no baseline recorded')
+        return
+    }
+    $saved = Join-Path (Join-Path $root 'baseline') ($name + '.sha256')
+    if (Test-Path -LiteralPath $saved -PathType Leaf) {
+        Write-Skip ($name + ' baseline already recorded')
+        return
+    }
+    if ($DryRun) {
+        Write-Plan ('record ' + $name + ' hash in ' + $saved)
+        return
+    }
+    try {
+        $folder = Split-Path -Parent $saved
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        }
+        [IO.File]::WriteAllText($saved, (Get-Sha256 $livePath).ToLower(), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Ok ('recorded ' + $name + ' baseline')
+    } catch {
+        Write-Warn ('could not record ' + $name + ' baseline: ' + $_.Exception.Message)
+    }
+}
+
+Write-Section 'baseline'
+Save-Baseline 'opencode.json' (Join-Path $config 'opencode.json')
+Save-Baseline 'service.json'  (Join-Path $config 'service.json')
+
 Write-Section 'result'
 if ($script:problems.Count -eq 0) {
     if ($DryRun) { Write-Host '   Dry run complete. Nothing was changed.' }

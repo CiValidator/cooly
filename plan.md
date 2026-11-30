@@ -1022,5 +1022,11 @@ native addon, so the one primitive all three runtimes share replaced it; the
 field set and the 1 MB rotation are unchanged. `docs/PROTOCOL.md` section 16 and
 the `changes.md` template say the same thing.
 
+The installer records `baseline\opencode.json.sha256` and
+`baseline\service.json.sha256` once, by reading the files. The reset compares
+them, reports a change without touching the file, saves the old user `Path`
+value to `cooly-history\` before removing an entry, and names that backup in the
+`revert` field of its single entry.
+
 **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 

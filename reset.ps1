@@ -83,16 +83,32 @@ function Get-WarpCli {
     return $null
 }
 
+# The JSON form this build can print carries a boolean, where the word
+# "connected" also appears in `"connected": false`, so the boolean is read first.
+function Read-WarpText([string]$text) {
+    if (-not $text) { return 'unknown' }
+    if ($text -match '"connected"\s*:\s*(true|false)') {
+        if ($Matches[1] -eq 'true') { return 'Connected' }
+        return 'Disconnected'
+    }
+    if ($text -match 'Disconnected') { return 'Disconnected' }
+    if ($text -match 'Reconnecting') { return 'Reconnecting' }
+    if ($text -match 'Connecting')   { return 'Connecting' }
+    if ($text -match 'Connected')    { return 'Connected' }
+    return 'unknown'
+}
+
 function Get-WarpStatus([string]$warp) {
     if (-not $warp) { return 'absent' }
     $run = Invoke-Tool $warp @('status') 8000
     if ($run.TimedOut) { return 'unknown' }
-    $out = $run.Output
-    if ($out -match 'Disconnected') { return 'Disconnected' }
-    if ($out -match 'Connecting')   { return 'Connecting' }
-    if ($out -match 'Reconnecting') { return 'Reconnecting' }
-    if ($out -match 'Connected')    { return 'Connected' }
-    return 'unknown'
+    $verdict = Read-WarpText $run.Output
+    if ($verdict -ne 'unknown') { return $verdict }
+    # One retry in the machine-readable form; the plain call may print nothing
+    # this build can classify.
+    $json = Invoke-Tool $warp @('--json', 'status') 8000
+    if ($json.TimedOut) { return 'unknown' }
+    return (Read-WarpText $json.Output)
 }
 
 # Every external tool call is bounded. A wedged WARP service must not hang the
@@ -122,11 +138,11 @@ function Invoke-Tool([string]$exe, [string[]]$arguments, [int]$timeoutMs = 10000
 function Compare-Baseline([string]$name, [string]$livePath) {
     $saved = Join-Path (Join-Path $root 'baseline') ($name + '.sha256')
     if (-not (Test-Path $saved)) { Write-Skip ('no baseline hash for ' + $name); return }
-    if (-not (Test-Path $livePath)) { Write-Warn ($name + ' is missing at ' + $livePath); return }
+    if (-not (Test-Path $livePath)) { Write-Note ($name + ' is absent at ' + $livePath + '; nothing to compare'); return }
     $want = (Get-Content $saved -Raw).Trim().ToLower()
     $have = (Get-FileHash -Path $livePath -Algorithm SHA256).Hash.ToLower()
-    if ($want -eq $have) { Write-Ok ($name + ' is unchanged') }
-    else { Write-Warn ($name + ' differs from baseline; this product never writes it') }
+    if ($want -eq $have) { Write-Ok ($name + ' is unchanged since install') }
+    else { Write-Note ($name + ' changed since install; this product never writes it, so it is reported and left alone') }
 }
 
 function Read-JournalOnce {
@@ -181,6 +197,9 @@ $ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessN
 if ($ours.Count -eq 0) {
     Write-Skip 'no cooly process is running'
 } else {
+    if (Test-OpenCodeRunning) {
+        Write-Note 'OpenCode is running; the launcher holds it in a kill-on-close job, so stopping the launcher ends OpenCode too'
+    }
     # The launcher goes first; its reaper is a separate process that waits on the
     # launcher handle, so it is only stopped once the launcher is gone.
     $launchers = @()
@@ -458,32 +477,6 @@ if (Test-Path $changesFile) {
     Write-Skip 'no changes.md to preserve'
 }
 if ($DryRun -and (Test-Path $changesFile)) { $script:preserved = 'planned' }
-if ($script:preserved) {
-    $statusAfterLog = Get-WarpStatus $warp
-    $folderOutcome = if ($KeepLogs) { 'kept, records only' } else { 'removed' }
-    Invoke-Step 'append the reset entry to the preserved change log' {
-        try {
-            $now = (Get-Date).ToUniversalTime()
-            $lines = @(
-                '',
-                '## reset-' + $now.ToString('yyyyMMddTHHmmssZ'),
-                'phase: end',
-                'time: ' + $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'),
-                'actor: reset',
-                'action: return the machine to stock OpenCode plus stock WARP',
-                'from: WARP ' + $statusBefore + '; recorded daemons ' + $sessionDaemons.Count + '; OpenCode running ' + $appRunning,
-                'to: WARP ' + $statusAfterLog + '; product folder ' + $folderOutcome,
-                'location: ' + $root + '; ' + $servicePath + '; WARP tunnel',
-                'revert: nothing to undo; the reset only removes what the product added',
-                ('result: ' + $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' }))
-            )
-            Add-Content -Path $script:preserved -Value ($lines -join "`r`n") -Encoding UTF8 -ErrorAction Stop
-            Write-Ok 'reset entry appended'
-        } catch {
-            Write-Warn ('could not append the reset entry: ' + $_.Exception.Message)
-        }
-    }
-}
 
 Write-Section 'files'
 if (Test-Path $root) {
@@ -527,6 +520,9 @@ if (Test-Path $legacy) {
 
 Write-Section 'user PATH'
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$pathBeforeCount = 0
+$pathAfterCount = 0
+$script:pathBackup = $null
 if ($userPath) {
     $parts = $userPath -split ';'
     $keep = @($parts | Where-Object {
@@ -537,16 +533,65 @@ if ($userPath) {
         return $true
     })
     $removed = $parts.Count - $keep.Count
+    $pathBeforeCount = $parts.Count
+    $pathAfterCount = $keep.Count
     if ($removed -gt 0) {
-        Invoke-Step ('remove ' + $removed + ' stale PATH entry/entries') {
-            [Environment]::SetEnvironmentVariable('Path', ($keep -join ';'), 'User')
-            Write-Ok ('user PATH cleaned (' + $parts.Count + ' -> ' + $keep.Count + ' entries)')
+        $pathStamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+        $pathBackup = Join-Path $history ('path-before-reset-' + $pathStamp + '.txt')
+        Invoke-Step ('remove ' + $removed + ' stale PATH entry/entries, after saving the old value') {
+            try {
+                if (-not (Test-Path $history)) { New-Item -ItemType Directory -Path $history -Force -ErrorAction Stop | Out-Null }
+                # The old value goes to the surviving folder so the edit is reversible.
+                [IO.File]::WriteAllText($pathBackup, $userPath, (New-Object System.Text.UTF8Encoding($false)))
+                $script:pathBackup = $pathBackup
+                [Environment]::SetEnvironmentVariable('Path', ($keep -join ';'), 'User')
+                Write-Ok ('user PATH cleaned (' + $parts.Count + ' -> ' + $keep.Count + ' entries); old value at ' + $pathBackup)
+            } catch {
+                Write-Warn ('could not clean the user PATH: ' + $_.Exception.Message)
+            }
         }
+        if ($DryRun) { $script:pathBackup = 'planned backup' }
     } else {
         Write-Skip 'no stale PATH entry'
     }
 } else {
     Write-Skip 'no user PATH to inspect'
+}
+
+if ($script:preserved) {
+    $statusAfterLog = Get-WarpStatus $warp
+    $folderOutcome = if ($KeepLogs) { 'kept, records only' } else { 'removed' }
+    $pathFrom = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathBeforeCount + ' entries' } else { '' }
+    $pathTo = if ($pathBeforeCount -gt 0) { '; user PATH ' + $pathAfterCount + ' entries' } else { '' }
+    $pathLocation = if ($pathBeforeCount -gt 0) { '; HKCU user Path' } else { '' }
+    $pathRevert = if ($script:pathBackup) {
+        'restore the user Path value from ' + $script:pathBackup + '; service.json has a .bak copy; every other action is a removal'
+    } else {
+        'nothing to undo; the reset only removes what the product added, and service.json keeps a .bak copy'
+    }
+    Invoke-Step 'append the reset entry to the preserved change log' {
+        try {
+            $now = (Get-Date).ToUniversalTime()
+            # One JSON line, the ten fields in the documented order, because every
+            # reader parses a line on its own and stops at the first bad one.
+            $entry = [pscustomobject][ordered]@{
+                id       = 'c-' + $now.ToString('yyyyMMddTHHmmss') + '-' + (Get-Random -Minimum 0 -Maximum 65536).ToString('x4')
+                phase    = 'end'
+                time     = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+                actor    = 'reset'
+                action   = 'return the machine to stock OpenCode plus stock WARP'
+                from     = 'WARP ' + $statusBefore + '; recorded daemons ' + $sessionDaemons.Count + '; OpenCode running ' + $appRunning + $pathFrom
+                to       = 'WARP ' + $statusAfterLog + '; product folder ' + $folderOutcome + $pathTo
+                location = $root + '; ' + $servicePath + '; WARP tunnel' + $pathLocation
+                revert   = $pathRevert
+                result   = $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' })
+            } | ConvertTo-Json -Compress
+            [IO.File]::AppendAllText($script:preserved, $entry + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            Write-Ok 'reset entry appended'
+        } catch {
+            Write-Warn ('could not append the reset entry: ' + $_.Exception.Message)
+        }
+    }
 }
 
 Write-Section 'legacy firewall rule'
