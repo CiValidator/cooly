@@ -1202,9 +1202,12 @@ reachable, and the only leftover is one stale lane folder.
    bring-up connects only and never starts the service (C8).
 4. Snoopdog: 15 s trip, bypass latch, recovery, restart cap.
 5. Account-scope gate (C4), then rotation and guard: three sources, priority,
-   wall detection, resume.
+   wall detection, resume. The gate is run at this phase, at one accepted cost:
+   one real wall and one burned `/64` on the user's key (section 19 item 10).
 6. Plugin: chip, pane, IPC client, token read, health rows with inline fixes,
-   the control actions and toggles, log tabs, confirmation modal (C14). No
+   the control actions and toggles, log tabs, confirmation modal (C14). The pane
+   slot is probed first; if 2.4.3 has none, the accepted fallback is the
+   token-gated loopback page plus a `lane` command (section 19 item 11). No
    process ownership, no spawn, no listener (C7).
 7. Installer/uninstaller/repair: refusal, staging, journal, verification, and
    the C13 fix set behind `POST /repair`.
@@ -1221,6 +1224,10 @@ on any failed invariant — the shape of `scripts/doctor.sh` and `blockrelay.py
 doctor`. A phase is not done while its check can only say "connected": the
 reference's own doctor refuses to trust a bare `Connected` (C5).
 `[doctor.sh, blockrelay.py]`
+
+`plan.md` carries the executable runbook: per-phase checklists, the exact
+commands, the expected output, the failure branch and the reset, written so a
+fresh session can run one phase end to end without this conversation.
 
 ## 15. Non-goals
 
@@ -1373,7 +1380,9 @@ accepted with no shortcut, probe target accepted, session-end disconnect chosen
 end means process exit (3a), OpenCode's detached daemon documented (C11) with
 7b chosen, the open cases closed by C12, repair as a bounded ladder (C13), and
 the pane specified as the full control surface (C14). All C12 defaults are
-settled. WARP is running and reachable. Work is **not** started.
+settled, the C4 test is scheduled for phase 5 with its cost accepted, and the
+pane fallback is accepted if the host has no slot. WARP is running and
+reachable. Work is **not** started; `plan.md` holds the runbook.
 
 Everything else in this document was resolved here. These need hands or a
 decision.
@@ -1454,6 +1463,21 @@ Everything is controllable from inside OpenCode: lane stop, resume, rotate,
 repair, WARP launch, toggles, health fixes, logs and diagnostics. The plugin
 stays UI only; every action is a call into the child, so there is still one
 owner per resource.
+
+**10. C4 account-scope test — run at phase 5, cost accepted.**
+The gate runs once, on the real key, at phase 5: trigger one wall, rotate once,
+then check whether the wall clears. One real wall and one burned `/64` are
+accepted as the price of knowing whether the wall follows the account or the
+egress block. If the test cannot be run at that moment, phase 5 waits; it is not
+skipped and the hypothesis is not silently promoted to fact. Result goes to
+§18 and to the guard's behaviour.
+
+**11. Pane fallback — accepted.**
+If OpenCode 2.4.3 exposes no pane slot, the pane is served by the child at
+`127.0.0.1:41988` behind the control token and opened in a small window, with a
+`lane` command inside the app for the same actions. Phase 6 probes first and
+uses the slot when it exists. The fallback is accepted now so phase 6 cannot
+stall on a host capability the product does not control.
 
 ## 20. What changes on the machine, and how it is reverted
 

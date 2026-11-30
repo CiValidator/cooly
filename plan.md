@@ -1,5 +1,14 @@
 # open-unltd rewrite — plan for review
 
+> **Status: history plus runbook.** Sections 0–10 below are the early plan and
+> are kept for context only. Where they disagree with `proposal.md`, the
+> proposal wins: it is the locked contract. The authoritative, executable
+> instructions are in **Execution runbook** at the end of this file, which starts
+> at "R0". Nothing in this repository is implemented, run, tested or installed
+> until the user explicitly says so.
+>
+> **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
 Status: plan only. Nothing under `app/`, `plugin/` or `install/` is implemented yet.
 Snapshot of the old, deleted plugin is in `snapshot/`.
 
@@ -390,3 +399,458 @@ state. The 12 provider keys visible in the dumps must be rotated regardless.
    makes it unnecessary?
 4. The old `snapshot/` (installed dist + recovered source) in git: keep for
    history, or delete after the port?
+
+---
+
+# Execution runbook (authoritative)
+
+Everything below this line is the runbook. It exists so a fresh session, with no
+memory of the conversation that wrote it, can run exactly one phase end to end
+and stop. It does not replace `proposal.md`; it turns the contract into ordered,
+checkable work.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+"Explicitly said" means the user wrote a sentence that names the phase and asks
+for it to be run, for example "run phase 2" or "start phase 2". Reading files,
+listing directories and asking read-only questions about the machine is always
+allowed. Building, starting, testing, installing, changing WARP, or touching any
+process is not, until that sentence exists.
+
+## R0. Session bootstrap
+
+Run this at the start of every session. It writes nothing.
+
+1. Read `proposal.md` in full, then this runbook. Do not read only the phase you
+   want; the invariants are spread across the contract.
+2. `git status --short` and `git log --oneline -3`. The tree must be clean and
+   the last commit must match the remote. If not, stop and report.
+3. Confirm which phase is next from `R2`. Do not start a later phase because it
+   looks easy.
+4. Read-only environment check, one command each:
+   - `go version` (expect `go1.27.0 windows/amd64`)
+   - `node --version` and `npm --version` (expect `v26.8.1`, `11.19.0`)
+   - `Test-Path "$env:LOCALAPPDATA\Programs\ai.opencode.desktop\OpenCode.exe"`
+   - `warp-cli --json status` (read-only)
+   - `Get-NetTCPConnection -LocalPort 41987,41988 -State Listen`
+   - `Get-Process openunltd* -ErrorAction SilentlyContinue`
+5. Report the checks in one short table, then ask for the phase. Nothing else.
+
+At the end of every session, leave the tree committed and pushed, and write the
+next step in the last commit body. A crashed session must cost at most one
+checkpoint.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R1. Fixed decisions
+
+These are settled. A session does not re-ask them and does not invent new ones.
+
+| Item | Value |
+| --- | --- |
+| Go module | `github.com/CiValidator/cooly` |
+| Product folder | `%LOCALAPPDATA%\openunltd\` |
+| Binaries | one `openunltd.exe`; modes `--child`, `--reaper <pid>`, `--version`, `--log-level` |
+| Proxy listener | `127.0.0.1:41987`, IPv4, loopback only |
+| Control listener | `127.0.0.1:41988`, token required |
+| Token file | `%LOCALAPPDATA%\openunltd\token`, 32 random bytes, lowercase hex, current-user ACL only, deleted at exit |
+| `state.json` | `version, state, pid, started_at, listen, last_probe, rotation, wall_pause_until` |
+| Journal | fields in `proposal.md` §6, "Journal schema" |
+| Log line | `2026-12-01T01:02:03.004Z LEVEL component message` |
+| Log levels | `DEBUG`, `INFO`, `WARN`, `ERROR` |
+| Log rotation | hourly to `lane-<YYYYMMDDTHH>.log`, delete older than 24 h |
+| `changes.md` | append-only, one write under a named mutex, rotate at 1 MB |
+| Version string | `0.1.0+<git short sha>` until a tag exists |
+| Plugin | `plugin/`, TypeScript, UI only, never spawns, never binds |
+| Repo | `CiValidator/cooly`, public, branch `main` |
+| Commit identity | `CiValidator <civanode@users.noreply.github.com>`, repo-local |
+| Push policy | commit and push every green checkpoint |
+| Tests | **not written or run unless the user asks**; each phase uses manual proofs |
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R2. Phase map and gates
+
+The old phases in section 6 above are history. These nine are the contract.
+
+| Phase | Deliverable | Gate proof | Push |
+| --- | --- | --- | --- |
+| 1 | protocol doc, README, licence, failure matrix | files exist, no code | yes |
+| 2 | child skeleton: config, state, token, journal, health, control, logs | start, read health, restart, mutex | yes |
+| 3 | proxy: direct default, WARP pin for OpenCode hosts, per-host strict | trace shows `warp=on` through lane, provider host never enters | yes |
+| 4 | snoopdog: 15 s trip, latch, pass-through, recovery, crash cap | WARP down, request still succeeds within 15 s | yes |
+| 5 | C4 gate, then rotation, guard, wall detection, resume | one rotation clears or does not clear one wall | yes |
+| 6 | pane: chip, health rows, actions, toggles, logs | pane controls a running child; fallback if no slot | yes |
+| 7 | installer, uninstaller, baseline hashes, repair | install refuses while app runs; uninstall leaves nothing | yes |
+| 8 | launcher, env block, job object, reaper | close app: WARP off ≤20 s; kill launcher: reaper finishes | yes |
+| 9 | release: tags, hashes, docs | fresh clone installs and works | yes |
+
+A phase is done only when its proof output is quoted in the commit body and the
+tree is pushed. No phase starts while the previous gate is red.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R3. Phase 1 — protocol and docs
+
+Goal: everything a coder needs without this conversation, and no executable code.
+
+Checklist:
+
+- [ ] `docs/PROTOCOL.md`: ports, token file, `/health`, `/healthz`, `/warp`,
+      `/control`, `/repair`, request and reply shapes, error codes, idempotency.
+- [ ] `docs/PROTOCOL.md`: journal schema copied from the contract, including
+      `session_end`, `warp_left_connected`, `session_daemons`, `generation`.
+- [ ] `README.md`: what it is, what it changes, the lane only exists under the
+      launcher, reset pointer, build instructions placeholders.
+- [ ] `LICENSE`: MIT, `Copyright (c) 2026 Yash Awasthi`.
+- [ ] `proposal.md` §10 failure matrix confirmed as the acceptance table.
+- [ ] No `.go`, `.ts`, `.ps1` behaviour change in this phase.
+
+Proof, only when told to run it:
+
+```powershell
+Test-Path docs\PROTOCOL.md, README.md, LICENSE
+Select-String -Path docs\PROTOCOL.md -Pattern 'session_end|warp_left_connected|41987|41988'
+```
+
+Expect: three `True`, and the journal fields and both ports present.
+
+After this checkpoint you can: hand the repo to any session and it knows the
+wire protocol, the file layout and the reset path.
+
+If it fails: the doc is incomplete; fix the doc, never the contract.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R4. Phase 2 — child skeleton
+
+Goal: a process that owns nothing but its own state, and can prove it.
+
+Checklist:
+
+- [ ] `go.mod` at `child/` with module path from R1; stdlib only.
+- [ ] `cmd/openunltd/main.go`: flag parsing for `--child`, `--version`,
+      `--log-level`; `--reaper <pid>` accepted but exits with "not implemented"
+      until phase 8.
+- [ ] `internal/config`: product path, atomic JSON write (temp file + rename),
+      defaults on parse error, quarantine a corrupt journal.
+- [ ] `internal/state`: snapshot struct with the fields in R1, written atomically.
+- [ ] Token: 32 random bytes hex, written once, ACL current user only.
+- [ ] Journal: created before the listener binds, `generation` from UTC time plus
+      four random hex characters, `session_started_at`, `state: running`.
+- [ ] Logs: line format from R1, hourly rotation, 24 h retention.
+- [ ] `GET /health` on 41988 with the token: state, pid, version, uptime, journal
+      generation. Without the token: `401`.
+- [ ] Single instance: a named mutex; second `--child` exits `2` with
+      "lane already running, pid N".
+- [ ] `--version` prints `0.1.0+<sha>` and exits 0.
+
+Proof, only when told to run it:
+
+```powershell
+cd child
+go build ./...
+go vet ./...
+.\openunltd.exe --version
+Start-Process .\openunltd.exe -ArgumentList '--child'
+$token = Get-Content "$env:LOCALAPPDATA\openunltd\token" -Raw
+Invoke-RestMethod -Uri http://127.0.0.1:41988/health -Headers @{ Authorization = "Bearer $token" }
+Get-Content "$env:LOCALAPPDATA\openunltd\journal.json" -Raw
+Start-Process .\openunltd.exe -ArgumentList '--child' -Wait   # expect exit 2
+```
+
+Expect: version string with the commit, a health object with `state: running`,
+a journal with `generation` and `session_started_at`, and the second process
+exiting `2` without a second listener.
+
+After this checkpoint you can: stop and start the child without residue, and
+every later phase has a state surface to inspect.
+
+If it fails: fix the skeleton. Do not proceed to phase 3 with a second listener,
+a missing token, or a journal that appears after the bind.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R5. Phase 3 — proxy
+
+Goal: route only OpenCode hosts through WARP; everything else direct; providers
+never touch 41987.
+
+Checklist:
+
+- [ ] Direct dialer that never consults `HTTP(S)_PROXY`; explicit `net.Dialer`.
+- [ ] Bypass list from `providers.*.settings.baseURL`, normalised to `host[:port]`,
+      plus `localhost`, `127.0.0.1`, `::1`, both ports; refuses to start when the
+      config is unreadable or yields no host (C12.4).
+- [ ] Host classifier: `opencode.ai`, `*.opencode.ai`, `*.opencode.com` pinned;
+      provider and everything else direct.
+- [ ] WARP pin: bind the socket to the adapter address; `warp-cli connect` only,
+      then status readback, never start or stop the service (C8).
+- [ ] Strict per host, never global.
+- [ ] Budgets: dial 12 s, first byte 30 s, drain 10 s.
+- [ ] One log line per request with host, route (`warp` or `direct`), status, ms.
+
+Proof, only when told to run it:
+
+```powershell
+# in one window
+.\openunltd.exe --child
+# in another, with the lane env set by hand
+curl.exe -x http://127.0.0.1:41987 https://opencode.ai/cdn-cgi/trace
+curl.exe https://opencode.ai/cdn-cgi/trace
+curl.exe -x http://127.0.0.1:41987 https://api.tokenrouter.com/v1/models
+Get-NetTCPConnection -LocalPort 41987 -State Established | Measure-Object
+```
+
+Expect: the first trace shows `warp=on`, the direct trace `warp=off`, the
+provider request answers `401` (reachable, no key) and leaves zero established
+connections created for it on 41987, and the log marks it `direct`.
+
+After this checkpoint you can: prove the lane carries only what it should, and
+that killing it cannot break provider traffic.
+
+If it fails: do not proceed. A provider host through 41987 is the old failure
+shape returning.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R6. Phase 4 — snoopdog
+
+Goal: a dead tunnel costs at most 15 s, and the machine keeps working.
+
+Checklist:
+
+- [ ] Probe loop on a monotonic clock: health, direct trace, lane trace, WARP
+      readback; timers reset after sleep (C12.3).
+- [ ] Trip on 15 s without success or three consecutive failures; latch durable
+      across restart.
+- [ ] Trip action: state `bypass`, stop pinning for new sockets, keep 41987 open
+      and dial direct, log one line, notify.
+- [ ] Recovery only after WARP healthy for 60 s, never mid-rotation.
+- [ ] Crash cap 3/60 s, then one repair, then message and terminate (C12.2/C13).
+- [ ] `GET /health` exposes `mode`, `since`, `last_success`, `failures`.
+
+Proof, only when told to run it, and only with explicit permission to disconnect
+WARP for 20 s:
+
+```powershell
+.\openunltd.exe --child
+warp-cli disconnect
+# immediately, within 15 s
+curl.exe -x http://127.0.0.1:41987 https://opencode.ai/cdn-cgi/trace
+warp-cli connect
+```
+
+Expect: the curl still answers, the trace shows `warp=off`, the log has one
+`snoop trip` line, and after reconnect a `snoop recovered` line within 60 s.
+If WARP is left disconnected, recovery waits; that is correct.
+
+After this checkpoint you can: lose WARP mid-session without losing the machine.
+
+If it fails: fix the latch. A trip that closes 41987 is the old lockout shape.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R7. Phase 5 — C4 gate, guard and resume
+
+Goal: know what the wall follows, then rotate and resume safely.
+
+Checklist, in order:
+
+- [ ] C4 gate first, with the user present:
+      - [ ] trigger one real wall and record the time and the error text;
+      - [ ] one rotation, confirm the public `/64` changed;
+      - [ ] retry the same account or chat;
+      - [ ] record `cleared` or `not cleared` in `proposal.md` §18.
+- [ ] Guard state machine: three sources, priority manual > wall > timer.
+- [ ] Wall detection from the OpenCode log and the sqlite row, both.
+- [ ] Timer defers up to 60 s while a response streams.
+- [ ] Rotation and snoop share one mutex.
+- [ ] Auto-resume on, one retry per wall, never mid-rotation.
+- [ ] Rotation journaled before it starts; failed rotation cools down 180 s.
+
+Proof, only when told to run it:
+
+```powershell
+.\openunltd.exe --child
+# manual rotation twice, ten minutes apart
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:41988/control `
+  -Headers @{ Authorization = "Bearer $token" } -Body '{"action":"rotate_now"}'
+curl.exe https://opencode.ai/cdn-cgi/trace
+```
+
+Expect: two different `/64`s, the journal names the source and reason, and no
+provider request is dropped during the rotation.
+
+After this checkpoint you can: spend a block deliberately and know what the wall
+means.
+
+If the C4 gate cannot run, stop here. Do not code rotation against a guess.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R8. Phase 6 — pane
+
+Goal: the cockpit, without giving the plugin any power over processes.
+
+Checklist:
+
+- [ ] Probe the host: does 2.4.3 expose a pane slot? Record the answer.
+- [ ] If yes: chip and pane in the host, the C14 contents.
+- [ ] If no: token-gated pane at `127.0.0.1:41988` in a small window, plus a
+      `lane` command. Accepted in §19 item 11.
+- [ ] Token read only; no spawn, no bind, no kill, no file writes outside the pane.
+- [ ] Health rows with inline `fix` and `fix_label`; every action calls
+      `POST /control` and renders the reply verbatim.
+- [ ] 3 s poll plus manual refresh; confirmation modal for rotate, stop, restart.
+- [ ] Without a child the pane is inert and says "lane off: launch with openunltd".
+
+Proof, only when told to run it:
+
+```powershell
+cd plugin
+npm ci
+npm run build
+# then load the built plugin in a scratch OpenCode config, never the live one
+```
+
+Expect: chip on with a running child; stop the child from Task Manager and watch
+the chip go `down`, then the pane offer one repair.
+
+After this checkpoint you can: run the whole lane from the UI.
+
+If it fails: the fallback is already accepted; do not block on the host.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R9. Phase 7 — installer and uninstaller
+
+Goal: install and remove without leftovers, and never while the app runs.
+
+Checklist:
+
+- [ ] Refuse when `OpenCode.exe` or `opencode-cli.exe serve --service` is running,
+      exit `2`, print what to close. `--force` refused too.
+- [ ] Copy the binary and reset files into `%LOCALAPPDATA%\openunltd\`.
+- [ ] Write the first `changes.md` entry before the first binary copy; refuse if
+      it cannot.
+- [ ] Store `opencode.json` and `service.json` hashes in `baseline\`.
+- [ ] No PATH entry, no service, no scheduled task, no firewall rule, no registry.
+- [ ] Uninstall removes exactly what install created, then verifies.
+
+Proof, only when told to run it:
+
+```powershell
+# with OpenCode running
+.\install\install.ps1      # expect exit 2 and no change
+# after closing it
+.\install\install.ps1
+Get-ChildItem "$env:LOCALAPPDATA\openunltd"
+.\install\uninstall.ps1
+Test-Path "$env:LOCALAPPDATA\openunltd"   # expect False
+```
+
+Expect: the first run refuses; the second installs; uninstall leaves no product
+folder, no process, no port, and unchanged config hashes.
+
+After this checkpoint you can: put the product on a machine and take it off.
+
+If it fails: leftover state is a release blocker.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R10. Phase 8 — launcher, env and reaper
+
+Goal: one entry point owns the tree, and nothing survives it.
+
+Checklist:
+
+- [ ] Launcher takes the single-instance mutex, waits up to 20 s for a reaper.
+- [ ] Reads the journal, stops recorded daemons after PID/image/start-time checks.
+- [ ] Builds a stripped env for every child it creates; sets proxy vars for OpenCode
+      only (C12.1).
+- [ ] If no `opencode-cli serve --service` is running, starts one from the newest
+      `%APPDATA%\ai.opencode.desktop\cli\*\opencode-cli.exe` with proxy vars
+      stripped (C11 prevention).
+- [ ] Starts the child, waits for `/health`, connects WARP, verifies, then starts
+      `OpenCode.exe` with the env block.
+- [ ] Job object with `KILL_ON_JOB_CLOSE`; child inside, reaper outside.
+- [ ] Exit path exactly as §5: shutdown, disconnect, verify, journal, job, reaper.
+- [ ] Records daemons created during the session in `session_daemons`.
+
+Proof, only when told to run it:
+
+```powershell
+.\openunltd.exe
+# use OpenCode, then close the process (not just the window)
+warp-cli --json status          # expect Disconnected within 20 s
+# repeat, then kill the launcher
+Stop-Process -Name openunltd -Force
+Start-Sleep -Seconds 21
+warp-cli --json status          # expect Disconnected
+Get-Content "$env:LOCALAPPDATA\openunltd\journal.json" -Raw
+```
+
+Expect: both endings leave `Disconnected`, the journal says `session_end: true`
+and `warp_left_connected: false`, and the reaper is gone.
+
+After this checkpoint you can: use the product as designed.
+
+If it fails: the reaper is the guarantee; do not ship without it.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R11. Phase 9 — release
+
+Goal: a stranger can install it from the repo.
+
+Checklist:
+
+- [ ] Tag `v0.1.0`; build from the tag; record the SHA-256 in the release notes.
+- [ ] README: what it changes, how to start, how to reset, the trip test.
+- [ ] `docs/POSTMORTEM.md` with the evidence lines.
+- [ ] No token, no provider key, no dump, no reference clone, no binary in git.
+
+Proof, only when told to run it:
+
+```powershell
+git clone https://github.com/CiValidator/cooly scratch/cooly
+# follow README on a clean profile
+```
+
+Expect: chip on, provider chat works, reset returns the machine to stock.
+
+After this checkpoint the product exists outside this machine.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R12. When a session dies mid-phase
+
+Nothing in a phase is allowed to leave the machine worse than it found it. If
+the session is lost:
+
+1. New session runs R0.
+2. Read `%LOCALAPPDATA%\openunltd\journal.json` and `changes.md` if they exist.
+   An entry with `phase: start` and no `phase: end` names the last change.
+3. If WARP is `Connected` and the journal is not clean, the reset is the right
+   move; if WARP is `Connected` and the journal says clean, leave it.
+4. Run `reset.ps1` only when the user says so. It is not a reflex.
+5. Resume from the last pushed commit, not from memory.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
+## R13. Definition of done, per phase
+
+A phase is done when all five are true:
+
+- [ ] every checklist item is checked or explicitly deferred with a reason;
+- [ ] the proof command was run **because the user asked**, and its output is pasted
+      into the commit body;
+- [ ] the expected result above matches what was observed;
+- [ ] `proposal.md` is updated if reality contradicted it;
+- [ ] the commit is pushed and the tree is clean.
+
+Otherwise the phase is open, and the next phase does not start.
+
+**NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
+
