@@ -40,8 +40,8 @@ to WARP and to OpenCode's managed service; this product neither binds nor probes
 them.
 
 Plain HTTP, no TLS, no cookies, no redirects. Every request and reply body is
-`application/json` except where an endpoint says otherwise. Both listeners are
-bound without `SO_REUSEADDR`, so a second lane fails to bind instead of silently
+`application/json` except where an endpoint says otherwise. Both listeners bind
+`127.0.0.1` exclusively, so a second lane fails to bind instead of silently
 sharing the port.
 
 ## 2. Authentication
@@ -55,7 +55,8 @@ The launcher writes a control token to
 before it starts OpenCode, and deletes it when the session ends. The file
 contains exactly 64 lowercase hexadecimal characters (32 random bytes) followed
 by a single trailing newline. No prefix, no JSON, no expiry. The file inherits
-the `%LOCALAPPDATA%` ACL, which grants the current user only.
+the default `%LOCALAPPDATA%` ACL; cooly does not change it, and the launcher
+removes the file at session end.
 
 Every request to `41988` must carry
 
@@ -101,10 +102,10 @@ That is the whole fail-open design, and it has three rules:
    verified are the values the CLI uses.
 3. If the plugin cannot bind, it **deletes** those six variables from its own
    process and logs
-   `WARN lane fail-open: listener unavailable, dialling direct`. Provider traffic
-   then goes direct through the connected WARP tunnel. A live proxy environment
-   aimed at a closed port is a contract violation, and this is the only path
-   that could produce one.
+   `WARN lane bypass: port 41987 unavailable; proxy environment cleared, dialling direct`.
+   Provider traffic then goes direct through the connected WARP tunnel. A live
+   proxy environment aimed at a closed port is a contract violation, and this is
+   the only path that could produce one.
 
 When OpenCode is started without the launcher there is no inherited proxy
 environment. Rule 2 then does the setting as well as the checking: the plugin
@@ -218,10 +219,12 @@ Field meaning:
 - `since` is when the current `mode` began.
 - `last_success` is the last probe that returned any HTTP answer, including
   `403` and `429`. `failures` is the current consecutive failed-probe count.
-- `rotation.source` is `manual`, `wall` or `timer`, and `null` when no rotation
-  has run this session. `rotation.state` is `idle`, `holding`, `connecting` or
-  `verifying`. `rotation.result` is `fresh`, `reused`, `down`, `unreachable` or
-  `null`. `cooldown_until` is set for 180 s after a failed rotation.
+- `rotation.source` is `manual`, `wall` or `timer`; it is `null` only while no
+  rotation has been requested this session. A held request records its source
+  with `state: "holding"`, so the panel can name what is waiting.
+  `rotation.state` is `idle`, `holding`, `connecting` or `verifying`.
+  `rotation.result` is `fresh`, `reused`, `down`, `unreachable` or `null`.
+  `cooldown_until` is set for 180 s after a failed rotation.
 - `wall_pause_until` is the 00:00 UTC boundary the guard is paused to, or `null`.
 - `rotation_count` is how many rotations reached `fresh` since this process
   started. `tunnels` is the number of upstream sockets currently open through
@@ -250,8 +253,8 @@ Field meaning:
 `level` is `bad`, `warn` or `info`. `fix` is one of the closed set
 `restart_proxy`, `rebind_port`, `connect_warp`, `repair_warp`, `reroll_edge`,
 `refresh_config`, `restart_lane`, `open_warp_app`, and is `null` when no
-automated fix applies. `fix_label` is the exact text the panel shows; the panel
-never invents a label.
+automated fix applies. `fix_label` is the exact text the panel shows; when it is
+absent the panel shows the fix id and never invents wording.
 
 `200` is returned in every `state`, including `bypass` and `stopping`, because a
 degraded lane is still an answerable plugin. A client that sees `401`, a
@@ -279,7 +282,7 @@ Reply `200`:
 - `status` is exactly one of `connected`, `disconnected`, `not_running`,
   `unknown`.
 - `not_running` means the WARP daemon did not answer at all. It is a different
-  fact from `disconnected`, and the panel labels it "WARP not connected".
+  fact from `disconnected`, and the panel labels it "WARP daemon not running".
 - `unknown` means the daemon answered but the output could not be classified.
   It is never treated as connected and never triggers a rotation.
 - `detail` is the raw readback, or `null`. If the status is `unknown`, the plugin
@@ -332,11 +335,11 @@ lane's state after the call. Action-specific fields are listed in the table.
 | `restart_lane` | none | Closes and rebinds `41987` and `41988` in place. The panel confirms first because a stream drops. |
 | `warp_launch` | none | Starts the WARP app through one fixed path, with no user input and no shell. Polling `/warp` is the caller's job. |
 | `clear_blacklist` | none | Clears the day-scoped `/64` blacklist. |
-| `copy_diagnostics` | none | Returns `diagnostics`, a JSON string. The panel copies it; the plugin never touches the clipboard. |
+| `copy_diagnostics` | none | Returns `diagnostics`, a JSON string. The panel shows it in a read-only box, selects it, and copies it when the renderer allows clipboard access. |
 | `apply_fix` | `fix: string` | Runs exactly one of the health fix ids and answers with `fix` and `fix_result` (`ok`, `skipped` or `failed`). |
 | `auto_resume` | `on: bool` | Persists the toggle and echoes the effective value. |
 | `auto_repair` | `on: bool` | Persists the toggle and echoes the effective value. |
-| `auto_rotate` | `on: bool`, `seconds: int` | Persists the toggle and interval; `seconds` is required when `on` is `true`. |
+| `auto_rotate` | `on: bool`, `seconds: int` | Persists the toggle and interval; `seconds` is required when `on` is `true` and must be an integer from 60 to 86400. |
 | `strict` | `on: bool` | Strict per-host bypass. It may refuse an OpenCode request; it can never make provider access depend on the lane. |
 | `verbose_logs` | `on: bool` | Persists the toggle; takes effect on the next line written. |
 
@@ -428,8 +431,9 @@ Failure cases:
 - A malformed body: `400`.
 
 Idempotency: calling `/repair` twice in a row is allowed and runs the ladder
-twice; a fix that finds nothing to do reports `"result": "skipped"` in `done`
-rather than repeating work. The endpoint is not deduplicated across time, only
+twice; a fix that is no longer needed is not attempted and does not appear in
+`done`, while one that runs without changing anything reports
+`"result": "skipped"`. The endpoint is not deduplicated across time, only
 single-flight at any instant.
 
 ## 9. `state.json`
@@ -518,8 +522,9 @@ cannot be parsed is quarantined beside itself and replaced, never deleted.
   no prior state to restore.
 - `warp_left_connected` mirrors the last readback: `false`, `true` or
   `"unknown"` when the daemon stopped answering.
-- `forced_reset` is `false` until a reaper, `reset.ps1` or a next launch
-  performs a reset for this generation, then `true`.
+- `forced_reset` is `false` until the reaper finishes a session that the launcher
+  did not close, then `true`. `reset.ps1` removes the journal instead of editing
+  it, so the next launch starts a new generation with `forced_reset: false`.
 - `session_daemons` lists only daemons whose start time is after
   `session_started_at`:
 
@@ -575,9 +580,10 @@ Writing rules that the recovery layers depend on:
   and removes `process.env` proxy values, so a dying lane cannot leave a live
   environment behind.
 - **GUI plugin:** the Electron main entry reads the token and calls `GET /health`
-  every 3 s, `GET /warp` on demand, and `POST /control` and `POST /repair` when
-  the user clicks. The renderer never reads the token and never opens a socket.
-  Without a listening `41988` the panel says "lane off" and nothing is clickable.
+  every 3 s, `GET /warp` and `GET /log` on the same poll, and `POST /control`
+  when the user clicks. The renderer never reads the token and never opens a
+  socket. Without a listening `41988` the panel says "lane off" and nothing is
+  clickable.
 
 ## 12. Launcher process contract
 
@@ -612,7 +618,7 @@ pid even when the run has no other state.
 Two writers, one format, both under `%LOCALAPPDATA%\cooly\logs`:
 
 - `lane.log`, written by the server plugin, component `lane`, `proxy`, `warp`,
-  `guard`, `control`, `repair`.
+  `guard`, `control`, `repair`, `resume`, `changes`.
 - `launcher.log`, written by the launcher and the reaper, component `launcher`,
   `reaper`.
 
@@ -638,6 +644,8 @@ Rotation and retention, applied to both files independently:
 
 - The live file is `<name>.log`. At each hourly boundary it is renamed to
   `<name>-<YYYYMMDDTHH>.log` in the same folder and a new `<name>.log` starts.
+  A live file that already belongs to the current hour is not renamed when a
+  process starts, so a restart does not split the hour.
 - Every file older than 24 hours is deleted at each rotation and at every start.
   That is 24 files, no compression, no archive, exactly one day.
 - Rotation and appends are serialised inside each writer, so a writer appends to
@@ -727,12 +735,14 @@ that change, so the pairs are what makes the file usable after a crash.
 Writers take `changes.lock` beside the file with an exclusive create, waiting at
 most 2 s; a lock older than 10 s is treated as abandoned and removed, so a crash
 cannot wedge the log. The launcher, the plugin and the installer all use that one
-file, so two processes never interleave a line. At 1 MB the file is renamed to
-`changes-<UTC>.md` and a fresh one starts; rotations are never deleted by the
-product.
+file. If a writer cannot take the lock in time it appends anyway and logs one
+warning: a stuck log is worse than a rare, warned interleave, and every line is a
+single append. At 1 MB the file is renamed to `changes-<UTC>.md` and a fresh one
+starts; rotations are never deleted by the product.
 
-`reset.ps1` copies the file to `%LOCALAPPDATA%\cooly-history\` before deleting the
-product folder, and `-KeepLogs` keeps it in place instead. The reset appends one
-`actor: reset` entry, `phase: end`, to that preserved copy: the same one-line
-JSON shape with the ten fields in order, so a reader never meets a different
-format. Nothing deletes `cooly-history`; it is the surviving record.
+`reset.ps1` copies the live file and every `changes-*.md` rotation to
+`%LOCALAPPDATA%\cooly-history\` before deleting the product folder, and
+`-KeepLogs` keeps them in place instead. The reset appends one `actor: reset`
+entry, `phase: end`, to that preserved copy: the same one-line JSON shape with
+the ten fields in order, so a reader never meets a different format. Nothing
+deletes `cooly-history`; it is the surviving record.

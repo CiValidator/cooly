@@ -883,7 +883,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     warpLaunch: async () => {
       const up = warp.launchApp()
-      return reply('warp_launch', up, up ? 'WARP app launch requested' : 'WARP app not found')
+      return up
+        ? reply('warp_launch', true, 'WARP app launch requested')
+        : reply('warp_launch', false, 'WARP app not found', { detail: 'install Cloudflare WARP, then repair again' })
     },
     clearBlacklist: () => {
       guard.blacklist.clear()

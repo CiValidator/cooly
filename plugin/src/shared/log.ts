@@ -28,7 +28,7 @@ function rotate(file: string, now: Date): void {
   const live = file
   try {
     const at = statSync(live)
-    if (at.size > 0) {
+    if (at.size > 0 && hourKey(at.mtime) !== hourKey(now)) {
       // The lines in `live` belong to the hour they were written in, not to now.
       const target = join(dir, `${base}-${hourKey(at.mtime)}.log`)
       if (statSync(target).isFile()) appendFileSync(target, readFileSync(live))

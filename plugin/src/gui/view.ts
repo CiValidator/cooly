@@ -72,6 +72,14 @@ function parse<T>(text: string): T | null {
   }
 }
 
+/** The pane speaks about WARP in words, not in the daemon's own status ids. */
+function warpLabel(status: string | undefined): string {
+  if (status === 'connected') return 'connected'
+  if (status === 'disconnected') return 'WARP not connected'
+  if (status === 'not_running') return 'WARP daemon not running'
+  return status ?? 'unknown'
+}
+
 async function poll(use: UseCooly): Promise<void> {
   if (polling) return
   const live = use()
@@ -227,7 +235,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     const settings = health.settings ?? {}
     add('state', health.state ?? 'unknown')
     add('mode', health.mode ?? 'unknown')
-    add('warp', warp.status ?? 'unknown')
+    add('warp', warpLabel(warp.status))
     add('listen', `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`)
     add('probe', health.failures ? `${health.failures} failing` : 'ok')
     add('rotation', `${health.rotation_count ?? 0} fresh · ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`)
@@ -318,6 +326,8 @@ export function mountPanel(use: UseCooly): HTMLElement {
           diagnostics.style.display = 'block'
           diagnostics.value = parsed?.diagnostics ?? reply
           diagnostics.select()
+          // The protocol says the panel copies; the textarea is the fallback.
+          void navigator.clipboard?.writeText(diagnostics.value).catch(() => {})
         })
         .catch((err: unknown) => {
           message = err instanceof Error ? err.message : 'diagnostics failed'

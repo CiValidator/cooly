@@ -193,6 +193,7 @@ export async function dispatch(
             message: ok ? `${fix} applied` : `${fix} did not take effect`,
             fix,
             fix_result: ok ? 'ok' : 'skipped',
+            ...(ok ? {} : { detail: 'nothing to change, or the fix was refused while a rotation was running' }),
           },
         }
       } catch (error) {
@@ -227,7 +228,9 @@ export async function dispatch(
       try {
         return { status: 200, reply: await lane.repairEverything() }
       } catch (error) {
-        if (isBusyFailure(error)) return busy('repair in progress')
+        if (isBusyFailure(error)) {
+          return busy(error instanceof Error ? error.message : 'repair in progress')
+        }
         throw error
       }
     }
