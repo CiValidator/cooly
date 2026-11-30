@@ -635,3 +635,37 @@ the second is present. `reset.ps1` removes both.
 
 `%LOCALAPPDATA%\cooly\cooly.exe` is the launcher. Nothing is added to
 `opencode.json`, `cli.json` or `service.json`: discovery is by directory.
+
+## 16. `changes.md`
+
+`%LOCALAPPDATA%\cooly\changes.md` is the audit trail for every effect outside the
+product folder. It is append only: no line is ever rewritten or removed.
+
+One entry per line, JSON, the ten fields in this order every time:
+
+```
+{"id":"...","phase":"start","time":"2026-12-01T01:02:03.004Z","actor":"launcher","action":"warp connect","from":"Disconnected","to":"Connected","location":"tunnel","revert":"warp-cli disconnect","result":"pending"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | unique per change; the `start` and `end` entries of one change share it |
+| `phase` | `start` before the attempt, `end` after it |
+| `time` | UTC, RFC 3339 with milliseconds and `Z` |
+| `actor` | `launcher`, `reaper`, `lane`, `install` or `reset` |
+| `action` | what is being changed, in plain words |
+| `from` | the value or state before |
+| `to` | the value or state after, or the value being sought |
+| `location` | exact path, port, service name, process or tunnel state: the search key |
+| `revert` | one command or one sentence that undoes it |
+| `result` | `pending` for `start`, then `ok`, `refused`, `unknown` or `failed` |
+
+A `start` with no matching `end` is the fingerprint of a machine that died during
+that change, so the pairs are what makes the file usable after a crash.
+
+Writers take `Local\cooly-changes` around each append, so two processes never
+interleave a line. At 1 MB the file is renamed to `changes-<UTC>.md` and a fresh
+one starts; rotations are never deleted by the product.
+
+`reset.ps1` copies the file to `%LOCALAPPDATA%\cooly-history\` before deleting the
+product folder, and `-KeepLogs` keeps it in place instead.

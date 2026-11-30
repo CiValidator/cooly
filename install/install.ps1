@@ -46,6 +46,45 @@ function Get-Sha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
 
+# The audit trail from docs/PROTOCOL.md section 16. An append that fails is one
+# warning, never a failed install: the copy already happened.
+function New-ChangeId { return [guid]::NewGuid().ToString('N') }
+
+function Add-Change([string]$id, [string]$phase, [string]$action, [string]$from, [string]$to, [string]$location, [string]$revert, [string]$result) {
+    $line = [pscustomobject][ordered]@{
+        id       = $id
+        phase    = $phase
+        time     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+        actor    = 'install'
+        action   = $action
+        from     = $from
+        to       = $to
+        location = $location
+        revert   = $revert
+        result   = $result
+    } | ConvertTo-Json -Compress
+    $mutex = New-Object System.Threading.Mutex($false, 'Local\cooly-changes')
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne(2000) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+        $logPath = Join-Path $root 'changes.md'
+        $folder = Split-Path -Parent $logPath
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        }
+        if ((Test-Path -LiteralPath $logPath -PathType Leaf) -and ((Get-Item -LiteralPath $logPath).Length -ge 1MB)) {
+            $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+            Move-Item -LiteralPath $logPath -Destination (Join-Path $folder ('changes-' + $stamp + '.md')) -Force -ErrorAction Stop
+        }
+        [IO.File]::AppendAllText($logPath, $line + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Write-Warn ('change log not written: ' + $_.Exception.Message)
+    } finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
 function Install-File([string]$from, [string]$to) {
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
         Write-Warn ('missing build output: ' + $from)
@@ -59,6 +98,8 @@ function Install-File([string]$from, [string]$to) {
         Write-Plan ('copy ' + $from + ' -> ' + $to)
         return
     }
+    $id = New-ChangeId
+    Add-Change $id 'start' 'install file' 'absent or older' $to $to ('Remove-Item -LiteralPath ' + "'" + $to + "'") 'pending'
     try {
         $parent = Split-Path -Parent $to
         if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
@@ -66,8 +107,10 @@ function Install-File([string]$from, [string]$to) {
         }
         Copy-Item -LiteralPath $from -Destination $to -Force -ErrorAction Stop
         Write-Ok ('copied ' + $to)
+        Add-Change $id 'end' 'install file' 'absent or older' $to $to ('Remove-Item -LiteralPath ' + "'" + $to + "'") 'ok'
     } catch {
         Write-Warn ('could not write ' + $to + ': ' + $_.Exception.Message)
+        Add-Change $id 'end' 'install file' 'absent or older' $to $to ('Remove-Item -LiteralPath ' + "'" + $to + "'") 'failed'
     }
 }
 
