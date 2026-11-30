@@ -70,6 +70,9 @@ func (s *Server) Start() error {
 	srv := &http.Server{
 		Handler:           s.auth(mux),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	s.http = srv
 	s.logf("control listening on %s", addr)

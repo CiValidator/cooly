@@ -65,8 +65,10 @@ what.
    close the app first.
 3. Reads `journal.json` again to decide about WARP. It disconnects only when the
    last session did **not** end cleanly, or recorded that it left the tunnel on.
-   A session that ended cleanly and a tunnel you reconnected by hand afterwards
-   are both left alone. With no journal, WARP is never touched.
+   An unreadable journal counts as "did not end cleanly", because a lane ran and
+   its record is damaged. A session that ended cleanly and a tunnel you
+   reconnected by hand afterwards are both left alone. With no journal at all,
+   WARP is never touched.
 4. Compares `opencode.json` and `service.json` with the hashes stored in
    `baseline\`. It reports a difference and never restores `opencode.json`.
 5. Repairs the one legacy damage the old product could do: if `service.json`
@@ -94,6 +96,11 @@ what.
 
 Safe to run twice. Every step tolerates "already gone". A second copy started while
 one is still running exits `3` and touches nothing.
+
+No step waits forever. `warp-cli` runs under a process handle and is killed at
+8-10 s, WMI queries carry an operation timeout, and a stopped process is waited
+on for at most 5 s. A wedged WARP service therefore ends with a warning and exit
+`1`, never with a hung reset.
 
 ## Manual path, if the script is unavailable
 

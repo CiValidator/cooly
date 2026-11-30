@@ -52,6 +52,8 @@ function Write-Ok([string]$text)      { Write-Host ('   ok    ' + $text) }
 function Write-Skip([string]$text)    { Write-Host ('   skip  ' + $text) }
 function Write-Plan([string]$text)    { Write-Host ('   plan  ' + $text) }
 function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $script:problems.Add($text) }
+# A note is worth printing but needs no action, so it must not force exit 1.
+function Write-Note([string]$text)    { Write-Host ('   note  ' + $text) }
 
 function Invoke-Step([string]$description, [scriptblock]$action) {
     if ($DryRun) { Write-Plan $description; return }
@@ -83,12 +85,38 @@ function Get-WarpCli {
 
 function Get-WarpStatus([string]$warp) {
     if (-not $warp) { return 'absent' }
-    try { $out = (& $warp status 2>&1 | Out-String) } catch { return 'unknown' }
+    $run = Invoke-Tool $warp @('status') 8000
+    if ($run.TimedOut) { return 'unknown' }
+    $out = $run.Output
     if ($out -match 'Disconnected') { return 'Disconnected' }
     if ($out -match 'Connecting')   { return 'Connecting' }
     if ($out -match 'Reconnecting') { return 'Reconnecting' }
     if ($out -match 'Connected')    { return 'Connected' }
     return 'unknown'
+}
+
+# Every external tool call is bounded. A wedged WARP service must not hang the
+# reset, so a call that does not exit is killed and reported as "timed out".
+function Invoke-Tool([string]$exe, [string[]]$arguments, [int]$timeoutMs = 10000) {
+    $outFile = [IO.Path]::GetTempFileName()
+    $errFile = [IO.Path]::GetTempFileName()
+    $proc = $null
+    try {
+        $proc = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
+        if (-not $proc.WaitForExit($timeoutMs)) {
+            try { $proc.Kill() } catch { }
+            return [pscustomobject]@{ TimedOut = $true; ExitCode = -1; Output = '' }
+        }
+        $text = ''
+        try { $text = [string](Get-Content $outFile -Raw -ErrorAction SilentlyContinue) } catch { }
+        try { $text += "`n" + [string](Get-Content $errFile -Raw -ErrorAction SilentlyContinue) } catch { }
+        return [pscustomobject]@{ TimedOut = $false; ExitCode = $proc.ExitCode; Output = $text }
+    } catch {
+        return [pscustomobject]@{ TimedOut = $false; ExitCode = -1; Output = '' }
+    } finally {
+        Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Compare-Baseline([string]$name, [string]$livePath) {
@@ -135,10 +163,11 @@ $ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessN
 if ($ours.Count -eq 0) {
     Write-Skip 'no openunltd process is running'
 } else {
-    Invoke-Step ('stop ' + $ours.Count + ' openunltd process(es)') {
+     Invoke-Step ('stop ' + $ours.Count + ' openunltd process(es)') {
         foreach ($proc in $ours) {
             try {
                 Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+                Wait-Process -Id $proc.Id -Timeout 5 -ErrorAction SilentlyContinue
                 Write-Ok ('stopped ' + $proc.ProcessName + ' (' + $proc.Id + ')')
             } catch {
                 Write-Warn ('could not stop ' + $proc.ProcessName + ' (' + $proc.Id + ')')
@@ -169,7 +198,7 @@ Write-Section 'leaked OpenCode daemon'
 $journal = Read-JournalOnce
 $sessionDaemons = @()
 if ($journal -eq 'corrupt') {
-    Write-Warn 'journal.json is unreadable; leaked-daemon check skipped'
+    Write-Note 'journal.json is unreadable; leaked-daemon check skipped'
 } elseif ($journal -and $journal.session_daemons) {
     $sessionDaemons = @($journal.session_daemons)
 }
@@ -190,7 +219,13 @@ if ($sessionDaemons.Count -eq 0) {
             Write-Warn ('journal names an unexpected image, left alone: ' + [string]$entry.image)
             continue
         }
-        $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $procId) -ErrorAction SilentlyContinue
+        # A PID alone cannot prove identity, so an entry without a start time is
+        # never acted on. This is the C11 rule, not a convenience check.
+        if (-not $entry.started) {
+            Write-Skip ('daemon ' + $procId + ' has no recorded start time; left alone')
+            continue
+        }
+        $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $procId) -OperationTimeoutSec 5 -ErrorAction SilentlyContinue
         if (-not $proc) {
             Write-Skip ('daemon ' + $procId + ' is already gone')
             continue
@@ -199,22 +234,21 @@ if ($sessionDaemons.Count -eq 0) {
             Write-Skip ('pid ' + $procId + ' is now ' + $proc.Name + '; left alone')
             continue
         }
-        if ($entry.started) {
-            try {
-                $recorded = [datetime]::Parse([string]$entry.started).ToUniversalTime()
-                $actual = $proc.CreationDate.ToUniversalTime()
-                if ([Math]::Abs(($actual - $recorded).TotalSeconds) -gt 5) {
-                    Write-Skip ('pid ' + $procId + ' was reused; left alone')
-                    continue
-                }
-            } catch {
-                Write-Skip ('pid ' + $procId + ' has no usable start time; left alone')
+        try {
+            $recorded = [datetime]::Parse([string]$entry.started).ToUniversalTime()
+            $actual = $proc.CreationDate.ToUniversalTime()
+            if ([Math]::Abs(($actual - $recorded).TotalSeconds) -gt 5) {
+                Write-Skip ('pid ' + $procId + ' was reused; left alone')
                 continue
             }
+        } catch {
+            Write-Skip ('pid ' + $procId + ' has no usable start time; left alone')
+            continue
         }
         Invoke-Step ('stop leaked ' + $proc.Name + ' (' + $procId + ')') {
             try {
                 Stop-Process -Id $procId -Force -ErrorAction Stop
+                Wait-Process -Id $procId -Timeout 5 -ErrorAction SilentlyContinue
                 Write-Ok ('stopped ' + $proc.Name + ' (' + $procId + ')')
             } catch {
                 Write-Warn ('could not stop ' + $proc.Name + ' (' + $procId + ')')
@@ -227,12 +261,15 @@ Write-Section 'WARP'
 $statusBefore = Get-WarpStatus $warp
 Write-Host ('   status now: ' + $statusBefore)
 $disconnectNeeded = $false
-if ($journal -eq 'corrupt') {
-    Write-Warn 'journal.json is unreadable; WARP will not be touched'
-} elseif (-not $journal) {
+if (-not $journal -and $journal -ne 'corrupt') {
     Write-Skip 'no lane session recorded; WARP state is left exactly as it is'
 } else {
-    $endedCleanly = ($journal.session_end -eq $true) -and ($journal.warp_left_connected -eq $false)
+    if ($journal -eq 'corrupt') {
+        # An unreadable journal is "not clean", never "clean": a lane ran and its
+        # record is damaged, so the tunnel is treated as possibly left on.
+        Write-Note 'journal.json is unreadable; the last session counts as not clean'
+    }
+    $endedCleanly = ($journal -ne 'corrupt') -and ($journal.session_end -eq $true) -and ($journal.warp_left_connected -eq $false)
     if ($endedCleanly) {
         Write-Skip 'the last lane session ended cleanly with the tunnel off; WARP is left as it is'
     } elseif ($statusBefore -eq 'Connected') {
@@ -248,16 +285,25 @@ if ($disconnectNeeded) {
         Write-Warn 'a lane session left WARP connected but warp-cli is missing'
     } else {
         Invoke-Step 'warp-cli disconnect (a lane session did not end cleanly)' {
-            & $warp disconnect | Out-Null
-            $statusNow = $statusBefore
-            for ($i = 0; $i -lt 10; $i++) {
-                Start-Sleep -Seconds 1
-                $statusNow = Get-WarpStatus $warp
-                if ($statusNow -eq 'Disconnected') { break }
+            $run = Invoke-Tool $warp @('disconnect') 10000
+            if ($run.TimedOut) {
+                Write-Warn 'warp-cli disconnect did not finish in 10 s; killed, WARP state unknown'
+            } else {
+                $statusNow = $statusBefore
+                $unknown = 0
+                for ($i = 0; $i -lt 10; $i++) {
+                    Start-Sleep -Seconds 1
+                    $statusNow = Get-WarpStatus $warp
+                    if ($statusNow -eq 'Disconnected') { break }
+                    if ($statusNow -eq 'unknown') {
+                        $unknown++
+                        if ($unknown -ge 2) { break }
+                    }
+                }
+                if ($statusNow -eq 'Disconnected') { Write-Ok 'WARP is disconnected' }
+                elseif ($statusNow -eq 'unknown') { Write-Ok 'WARP no longer answers; service state left as found' }
+                else { Write-Warn ('WARP is still ' + $statusNow + ' after disconnect') }
             }
-            if ($statusNow -eq 'Disconnected') { Write-Ok 'WARP is disconnected' }
-            elseif ($statusNow -eq 'unknown') { Write-Ok 'WARP no longer answers; service state left as found' }
-            else { Write-Warn ('WARP is still ' + $statusNow + ' after disconnect') }
         }
     }
 }

@@ -250,10 +250,12 @@ way to cover that case is a second, tiny process that is waiting anyway.
   and recorded as failed, not retried forever. If the reaper itself hangs, it
   kills itself; the next launch and `reset.ps1` are the remaining layers.
 - A new launch inside the reaper's window is normal, not a conflict. The
-  launcher takes a named single-instance mutex, waits up to 20 s for the reaper
-  to exit, then disconnects before it connects. The journal carries a
-  generation id, so a finishing reaper can never overwrite a newer session's
-  entry.
+  launcher takes a named single-instance mutex, waits up to 20 s for a reaper
+  **from a previous session** to exit, then disconnects before it connects. The
+  journal carries a generation id, so a finishing reaper can never overwrite a
+  newer session's entry. The launcher never waits for the reaper it starts
+  itself, and the reaper never waits for anything the launcher holds; each wait
+  has one owner and one deadline, so the pair cannot deadlock.
 - Cost, recorded in section 20: two `openunltd.exe` processes during a session
   (one idle), and after a killed launcher one survives for at most 20 s. This
   is the single exception to "nothing outlives the session", and it exists only
@@ -378,6 +380,16 @@ new one, never to both, and no entry is lost.
 **12.12 Reset is single-instance.** `reset.ps1` takes a local named mutex; a
 second copy prints "reset already running" and exits `3` without touching
 anything.
+
+**12.12a No step may wait forever.** Every external call the reset makes is
+bounded: `warp-cli` runs under a process handle and is killed at 8-10 s, WMI
+queries carry an operation timeout, and every process it stops is waited on for
+at most 5 s. A wedged WARP service or a stuck WMI repository therefore produces
+a warning and exit `1`, never a hung reset. The same rule covers the child: the
+control listener has read, write and idle timeouts, the journal and log writes
+retry for a bounded time instead of blocking on a reader, and the HTTP shutdown
+is capped at 2 s. No lock is held while waiting for another process, and no
+process waits for a process that is waiting for it.
 
 **12.13 Scope notes.** QUIC/UDP is not carried by an environment proxy; if the
 app or a provider speaks HTTP/3 it can bypass the lane, and `--proxy-server` in
@@ -894,9 +906,11 @@ Its fields are fixed, and a missing field is never treated as "clean":
 - `session_daemons` lists only daemons whose start time is after
   `session_started_at`, with the image name, so the reset can verify a PID was
   not reused. An entry without a usable start time is never acted on.
-- `reset.ps1` disconnects WARP only when `session_end` is not `true` or
-  `warp_left_connected` is not `false`. Missing or unreadable means "not clean",
-  which can cause one extra disconnect and never a tunnel left on.
+- `reset.ps1` disconnects WARP when a journal exists and `session_end` is not
+  `true` or `warp_left_connected` is not `false`. An unreadable journal counts as
+  not clean, which can cause one extra disconnect and never a tunnel left on.
+  With no journal file at all, no lane session is recorded and WARP is left as
+  it is, because the tunnel may be the user's own.
 
 ## 8. Rotation and the guard
 

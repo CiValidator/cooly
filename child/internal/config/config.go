@@ -71,7 +71,16 @@ func WriteJSONAtomic(path string, v any) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	// A reader such as the reset can hold the destination for a moment, which on
+	// Windows makes the rename fail; retry briefly instead of losing the write.
+	var renameErr error
+	for i := 0; i < 5; i++ {
+		if renameErr = os.Rename(name, path); renameErr == nil {
+			return nil
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	return renameErr
 }
 
 // EnsureToken returns the control token, creating it on first use.
@@ -88,6 +97,8 @@ func EnsureToken() (string, error) {
 		return "", err
 	}
 	token := hex.EncodeToString(buf)
+	// Go cannot set a Windows ACL with os.WriteFile; %LOCALAPPDATA% already grants
+	// the current user only, so the token inherits that. A real ACL needs x/sys.
 	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
 		return "", err
 	}
