@@ -536,7 +536,7 @@ start, reported, and fixed offline.
    `service.json` once for reporting. It writes neither. The child reads the same
    `opencode.json` independently, because the bypass must hold even if a client
    ignores `NO_PROXY` (section 6).
-2. Launcher starts the Go child and waits for `healthz` (max 3 s). If the child
+2. Launcher starts the Go child and waits for `GET /health` (max 3 s). If the child
    does not answer, the launcher **refuses to start OpenCode** and says why. It
    never starts OpenCode against a port that is not listening. In the same step
    it starts the reaper instance (`--reaper`, C10); a reaper that fails to start
@@ -1211,7 +1211,7 @@ reachable, and the only leftover is one stale lane folder.
    process ownership, no spawn, no listener (C7).
 7. Installer/uninstaller/repair: refusal, staging, journal, verification, and
    the C13 fix set behind `POST /repair`.
-8. Launcher: start the child, verify `healthz`, set the tree's env, own the job
+8. Launcher: start the child, verify `GET /health`, set the tree's env, own the job
    object, start OpenCode. If the app turns out to ignore the env, Chromium
    `--proxy-server` flags are the fallback; a PATH shim is accepted for the CLI
    only, because it does not reach `OpenCode.exe` (section 5). `[avatar_ui.py,
