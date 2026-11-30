@@ -42,3 +42,6 @@ snapshot/
 Thumbs.db
 .DS_Store
 .vscode/
+
+# reference archives, kept locally only
+past.zip

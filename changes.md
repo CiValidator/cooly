@@ -5,9 +5,9 @@ happens. It exists for one situation: the machine is stuck and nobody remembers
 what was touched. One entry names the exact location, the value before, the value
 after, and the command that undoes it.
 
-The live file is `%LOCALAPPDATA%\cooly\changes.md`. This file in the
-repository is the template and the format definition. The installer copies it
-into the product folder once and never overwrites a log that has entries.
+The live file is `%LOCALAPPDATA%\cooly\changes.md`. This file in the repository
+is the template and the format definition. The live file is created by the first
+append, from the installer or from the launcher, and is never overwritten.
 
 ## When the machine is stuck
 
@@ -36,22 +36,19 @@ The `location` values are the strings to search on the internet: for example
   because its actions are removals and were already reported by the components
   that made them, or happened while no component was alive to log them. The
   entry names the batch and the state before and after.
-- One entry is one append under a named mutex, so concurrent writers never
-  interleave half a line.
+- One entry is one line, appended under the mutex `Local\cooly-changes`, so
+  concurrent writers never interleave half a line.
 - Rotate at 1 MB: the file is renamed to `changes-<timestamp>.md` in the same
   folder and a new one starts. Rotation never deletes anything.
-- Only effects are logged, not intentions: a listener bound, a process started
-  or stopped, an environment variable set, a service or tunnel state changed, a
-  file written outside the product folder. Internal writes (`state.json`,
-  `journal.json`) are not machine changes and are not listed.
+- Only effects are logged, not intentions: a file copied outside the product
+  folder, a listener bound, a process started or stopped, an environment
+  variable set, a service or tunnel state changed. Internal writes
+  (`state.json`, `journal.json`, `settings.json`) are not machine changes and are
+  not listed.
 - `opencode.json` and `service.json` appear only as `action: verify` with
   `to: unchanged`, because nothing writes them.
-- A failed append is reported in `lane.log` and the action still proceeds. The
-  log is evidence, not a gate. The one exception is the installer, which refuses
-  to continue if it cannot create the log.
-- Before `reset.ps1` deletes the product folder, it copies this file to
-  `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the evidence
-  survives a reset. `-KeepLogs` keeps the live file in place instead.
+- A failed append is reported as one warning and the action still proceeds. The
+  log is evidence, not a gate.
 
 ## Fields
 
@@ -60,7 +57,7 @@ The `location` values are the strings to search on the internet: for example
 | `id` | yes | unique per change, for example `c-20261130T235812-07` |
 | `phase` | yes | `start` before the attempt, `end` after it |
 | `time` | yes | UTC, ISO 8601, milliseconds |
-| `actor` | yes | `installer`, `launcher`, `child`, `reaper`, `reset` |
+| `actor` | yes | `install`, `launcher`, `reaper`, `lane`, `reset` |
 | `action` | yes | what is attempted, in plain words |
 | `from` | yes | exact value before: `unset`, `absent`, `free`, or a state |
 | `to` | yes | exact value after; on `start` it is the intended value |
@@ -70,53 +67,21 @@ The `location` values are the strings to search on the internet: for example
 
 ## Format
 
+One JSON object per line, the ten keys in this order, `\n` terminated, no blank
+lines and no comments inside the log:
+
 ```
-## c-20261130T235812-07
-phase: start
-time: 2026-11-30T23:58:12.412Z
-actor: child
-action: bind the proxy listener
-from: 127.0.0.1:41987 free
-to: 127.0.0.1:41987 listening, pid 27184
-location: port 127.0.0.1:41987
-revert: stop the process that owns it
-result: pending
-
-## c-20261130T235812-07
-phase: end
-time: 2026-11-30T23:58:12.418Z
-actor: child
-action: bind the proxy listener
-from: 127.0.0.1:41987 free
-to: 127.0.0.1:41987 listening, pid 27184
-location: port 127.0.0.1:41987
-revert: stop the process that owns it
-result: ok
-
-## c-20261130T235907-08
-phase: start
-time: 2026-11-30T23:59:07.104Z
-actor: launcher
-action: set the proxy environment for the process tree
-from: HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY unset
-to: HTTP_PROXY=http://127.0.0.1:41987, HTTPS_PROXY=http://127.0.0.1:41987,
-  NO_PROXY=<provider hosts, loopback, localhost>, ALL_PROXY unset
-location: environment block of the launcher and its child processes only
-revert: end the process tree; nothing was written to disk
-result: pending
-
-## c-20261130T235915-09
-phase: end
-time: 2026-11-30T23:59:15.002Z
-actor: child
-action: warp-cli connect (lane bring-up)
-from: Disconnected
-to: Connected, verified by status readback
-location: WARP tunnel, machine-wide egress /64
-revert: warp-cli disconnect
-result: ok
+{"id":"c-20261130T235812-07","phase":"start","time":"2026-11-30T23:58:12.412Z","actor":"launcher","action":"warp connect","from":"Disconnected","to":"Connected","location":"tunnel","revert":"warp-cli disconnect","result":"pending"}
+{"id":"c-20261130T235812-07","phase":"end","time":"2026-11-30T23:58:12.418Z","actor":"launcher","action":"warp connect","from":"Disconnected","to":"Connected","location":"tunnel","revert":"warp-cli disconnect","result":"ok"}
+{"id":"c-20261130T235907-08","phase":"start","time":"2026-11-30T23:59:07.104Z","actor":"install","action":"install file","from":"absent or older","to":"%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js","location":"%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js","revert":"Remove-Item -LiteralPath '%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js'","result":"pending"}
+{"id":"c-20261130T235907-08","phase":"end","time":"2026-11-30T23:59:07.140Z","actor":"install","action":"install file","from":"absent or older","to":"%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js","location":"%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js","revert":"Remove-Item -LiteralPath '%USERPROFILE%\\.config\\opencode\\plugin\\cooly\\server.js'","result":"ok"}
+{"id":"c-20261130T235915-09","phase":"start","time":"2026-11-30T23:59:15.002Z","actor":"launcher","action":"warp disconnect","from":"Connected","to":"Disconnected","location":"tunnel","revert":"warp-cli connect","result":"pending"}
+{"id":"c-20261130T235915-09","phase":"end","time":"2026-11-30T23:59:17.311Z","actor":"launcher","action":"warp disconnect","from":"Connected","to":"Disconnected","location":"tunnel","revert":"warp-cli connect","result":"ok"}
 ```
+
+A reader splits on newlines and parses each line on its own. The first malformed
+line is a stop signal: report it rather than guessing what it meant.
 
 ## Log
 
-Empty. The first entry is written by the installer, before it copies a binary.
+Empty. The first line is written by the installer, before it copies a binary.
