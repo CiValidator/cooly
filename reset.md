@@ -71,9 +71,11 @@ what.
    `baseline\`. It reports a difference and never restores `opencode.json`.
 5. Repairs the one legacy damage the old product could do: if `service.json`
    holds `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` in either case,
-   it copies the file to `service.json.bak-<timestamp>` and removes only those
-   keys. The lane never writes that file; the reset is allowed to clean it
-   because that was the old lockout.
+   including the old shape that nests them under `env` and repeats the names in
+   both cases, it copies the file to `service.json.bak-<timestamp>` and removes
+   only those keys. The rest, including `password`, is preserved. The lane never
+   writes that file; the reset is allowed to clean it because that was the old
+   lockout.
 6. Removes the product shortcut if one exists and points at `openunltd.exe`.
 7. Deletes `%LOCALAPPDATA%\openunltd\` (with `-KeepLogs`, keeps `lane*.log`,
    `changes.md` and `journal.json` in place). Before deleting, it copies

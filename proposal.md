@@ -1558,9 +1558,13 @@ nothing (C12.12):
 5. Repair the one legacy damage the old product could do: if `service.json`
    (the old product only) contains any of `HTTP_PROXY`, `HTTPS_PROXY`,
    `ALL_PROXY`, `NO_PROXY` in either case, copy the file to
-   `service.json.bak-<timestamp>` and remove only those keys. The lane never
-   writes this file; the reset is allowed to repair it because that state is the
-   old lockout.
+   `service.json.bak-<timestamp>` and remove only those keys. The measured
+   legacy shape nests them under an `env` object and writes both cases of the
+   same name, which is duplicate-key JSON that some parsers reject; removal is
+   therefore textual, then the result is validated as JSON and written without a
+   BOM. `password` and every other field are preserved. The lane never writes
+   this file; the reset is allowed to repair it because that state is the old
+   lockout.
 6. Remove the shortcut if one was created.
 7. Preserve `changes.md` in `%LOCALAPPDATA%\openunltd-history\`, append one
    `actor: reset` entry describing the batch, then delete

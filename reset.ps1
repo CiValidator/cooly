@@ -271,22 +271,40 @@ $servicePath = Join-Path $config 'service.json'
 if (-not (Test-Path $servicePath)) {
     Write-Skip 'service.json absent'
 } else {
-    $service = $null
-    try { $service = Get-Content $servicePath -Raw -ErrorAction Stop | ConvertFrom-Json }
-    catch { Write-Warn 'service.json is not valid JSON; left alone' }
-    if ($service) {
-        $found = @($service.PSObject.Properties.Name | Where-Object { $proxyKeyNames -contains $_ })
+    $raw = $null
+    try { $raw = Get-Content $servicePath -Raw -ErrorAction Stop }
+    catch { Write-Warn 'service.json is unreadable; left alone' }
+    if ($raw) {
+        # The old product nested these under an "env" object and wrote both the
+        # uppercase and lowercase names, which is invalid JSON for some parsers.
+        # Removal is textual so duplicate keys and nesting cannot defeat it.
+        $found = @()
+        foreach ($key in $proxyKeyNames) {
+            $pattern = '(?is)"' + [regex]::Escape($key) + '"\s*:\s*("(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)\s*,?'
+            if ([regex]::IsMatch($raw, $pattern)) { $found += $key }
+        }
         if ($found.Count -eq 0) {
             Write-Ok 'service.json has no proxy keys'
         } else {
             Write-Host ('   found proxy keys in service.json: ' + ($found -join ', '))
             Invoke-Step ('remove ' + $found.Count + ' proxy key(s) from service.json after a backup') {
                 try {
+                    $clean = $raw
+                    foreach ($key in $found) {
+                        $pattern = '(?is)"' + [regex]::Escape($key) + '"\s*:\s*("(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)\s*,?'
+                        $clean = [regex]::Replace($clean, $pattern, '')
+                    }
+                    for ($i = 0; $i -lt 3; $i++) {
+                        $clean = $clean -replace ',\s*([}\]])', '$1'
+                        $clean = $clean -replace '(\{|,)\s*,', '$1'
+                    }
+                    $clean = $clean -replace ',\s*"env"\s*:\s*\{\s*\}', ''
+                    $clean = $clean -replace '"env"\s*:\s*\{\s*\}\s*,?', ''
+                    $null = $clean | ConvertFrom-Json -ErrorAction Stop
                     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
                     $backup = $servicePath + '.bak-' + $stamp
                     Copy-Item $servicePath $backup -Force -ErrorAction Stop
-                    foreach ($key in $found) { $service.PSObject.Properties.Remove($key) }
-                    ($service | ConvertTo-Json -Depth 20) | Set-Content $servicePath -Encoding UTF8 -ErrorAction Stop
+                    [IO.File]::WriteAllText($servicePath, $clean, (New-Object System.Text.UTF8Encoding($false)))
                     Write-Ok ('proxy keys removed; backup at ' + $backup)
                 } catch {
                     Write-Warn ('could not repair service.json: ' + $_.Exception.Message)
