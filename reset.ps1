@@ -8,9 +8,16 @@
 
     -DryRun                 print every action, change nothing
     -Force                  also stop leftover OpencodeUnlimited-* processes
-    -KeepLogs               keep lane.log when the product folder is removed
+    -KeepLogs               keep lane.log and its 24 rotations, changes.md and
+                            journal.json when the product folder is removed
     -RemoveLegacyFirewall   delete OUC_* firewall rules (needs elevation)
     -RemoveLegacyTasks      unregister OpencodeUnlimited-* tasks (needs elevation)
+
+    Reads journal.json to decide whether WARP may be disconnected: only a session
+    that did not end cleanly, or that recorded a tunnel left connected, is
+    disconnected. A clean session that the user reconnected afterwards is left
+    alone. It also repairs the one legacy damage the old product could do, proxy
+    keys written into service.json, after taking a backup.
 
     See reset.md for the human version and the manual path.
 #>
@@ -94,6 +101,22 @@ function Compare-Baseline([string]$name, [string]$livePath) {
     else { Write-Warn ($name + ' differs from baseline; this product never writes it') }
 }
 
+function Read-JournalOnce {
+    $path = Join-Path $root 'journal.json'
+    if (-not (Test-Path $path)) { return $null }
+    try { return (Get-Content $path -Raw -ErrorAction Stop | ConvertFrom-Json) }
+    catch { return 'corrupt' }
+}
+
+function Test-OpenCodeRunning {
+    return @(Get-Process -Name 'OpenCode' -ErrorAction SilentlyContinue).Count -gt 0
+}
+
+$proxyKeyNames = @(
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'
+)
+
 Write-Host 'openunltd reset'
 if ($DryRun) { Write-Host 'mode: dry run (nothing will change)' } else { Write-Host 'mode: live' }
 Write-Host ('product folder: ' + $root)
@@ -143,23 +166,28 @@ if ($legacyProcs.Count -gt 0) {
 }
 
 Write-Section 'leaked OpenCode daemon'
-$journalFile = Join-Path $root 'journal.json'
+$journal = Read-JournalOnce
 $sessionDaemons = @()
-if (Test-Path $journalFile) {
-    try {
-        $journal = Get-Content $journalFile -Raw -ErrorAction Stop | ConvertFrom-Json
-        if ($journal.session_daemons) { $sessionDaemons = @($journal.session_daemons) }
-    } catch {
-        Write-Warn 'journal.json is unreadable; leaked-daemon check skipped'
-    }
+if ($journal -eq 'corrupt') {
+    Write-Warn 'journal.json is unreadable; leaked-daemon check skipped'
+} elseif ($journal -and $journal.session_daemons) {
+    $sessionDaemons = @($journal.session_daemons)
 }
+$appRunning = Test-OpenCodeRunning
 if ($sessionDaemons.Count -eq 0) {
     Write-Skip 'no OpenCode daemon recorded from a lane session'
+} elseif ($appRunning) {
+    Write-Warn 'OpenCode is running; close it so the daemon recorded from the last session can be stopped'
 } else {
+    $daemonImages = @('opencode-cli.exe', 'opencode-pty.exe')
     foreach ($entry in $sessionDaemons) {
         $procId = 0
         if (-not [int]::TryParse([string]$entry.pid, [ref]$procId)) {
             Write-Warn 'journal entry without a usable pid; left alone'
+            continue
+        }
+        if ($daemonImages -notcontains ([string]$entry.image)) {
+            Write-Warn ('journal names an unexpected image, left alone: ' + [string]$entry.image)
             continue
         }
         $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $procId) -ErrorAction SilentlyContinue
@@ -198,40 +226,75 @@ if ($sessionDaemons.Count -eq 0) {
 Write-Section 'WARP'
 $statusBefore = Get-WarpStatus $warp
 Write-Host ('   status now: ' + $statusBefore)
-$journalPath = Join-Path $root 'journal.json'
-$hadSession = $false
-if (Test-Path $journalPath) {
-    try {
-        Get-Content $journalPath -Raw -ErrorAction Stop | ConvertFrom-Json | Out-Null
-        $hadSession = $true
-    } catch {
-        Write-Warn 'journal.json is unreadable; WARP will not be touched'
+$disconnectNeeded = $false
+if ($journal -eq 'corrupt') {
+    Write-Warn 'journal.json is unreadable; WARP will not be touched'
+} elseif (-not $journal) {
+    Write-Skip 'no lane session recorded; WARP state is left exactly as it is'
+} else {
+    $endedCleanly = ($journal.session_end -eq $true) -and ($journal.warp_left_connected -eq $false)
+    if ($endedCleanly) {
+        Write-Skip 'the last lane session ended cleanly with the tunnel off; WARP is left as it is'
+    } elseif ($statusBefore -eq 'Connected') {
+        $disconnectNeeded = $true
+    } elseif ($statusBefore -eq 'Disconnected') {
+        Write-Ok 'WARP is already disconnected'
+    } else {
+        Write-Skip ('WARP is ' + $statusBefore + '; left as it is')
     }
 }
-if (-not $hadSession) {
-    Write-Skip 'no lane session recorded; WARP state is left exactly as it is'
-} elseif ($statusBefore -eq 'Connected') {
+if ($disconnectNeeded) {
     if (-not $warp) {
         Write-Warn 'a lane session left WARP connected but warp-cli is missing'
     } else {
-        Invoke-Step 'warp-cli disconnect (a lane session ends with the tunnel off)' {
+        Invoke-Step 'warp-cli disconnect (a lane session did not end cleanly)' {
             & $warp disconnect | Out-Null
-            Start-Sleep -Seconds 2
-            $statusNow = Get-WarpStatus $warp
+            $statusNow = $statusBefore
+            for ($i = 0; $i -lt 10; $i++) {
+                Start-Sleep -Seconds 1
+                $statusNow = Get-WarpStatus $warp
+                if ($statusNow -eq 'Disconnected') { break }
+            }
             if ($statusNow -eq 'Disconnected') { Write-Ok 'WARP is disconnected' }
             elseif ($statusNow -eq 'unknown') { Write-Ok 'WARP no longer answers; service state left as found' }
             else { Write-Warn ('WARP is still ' + $statusNow + ' after disconnect') }
         }
     }
-} elseif ($statusBefore -eq 'Disconnected') {
-    Write-Ok 'WARP is already disconnected'
-} else {
-    Write-Skip ('WARP is ' + $statusBefore + '; left as it is')
 }
 
 Write-Section 'config files'
 Compare-Baseline 'opencode.json' (Join-Path $config 'opencode.json')
 Compare-Baseline 'service.json'  (Join-Path $config 'service.json')
+
+Write-Section 'stale proxy keys (old product only)'
+$servicePath = Join-Path $config 'service.json'
+if (-not (Test-Path $servicePath)) {
+    Write-Skip 'service.json absent'
+} else {
+    $service = $null
+    try { $service = Get-Content $servicePath -Raw -ErrorAction Stop | ConvertFrom-Json }
+    catch { Write-Warn 'service.json is not valid JSON; left alone' }
+    if ($service) {
+        $found = @($service.PSObject.Properties.Name | Where-Object { $proxyKeyNames -contains $_ })
+        if ($found.Count -eq 0) {
+            Write-Ok 'service.json has no proxy keys'
+        } else {
+            Write-Host ('   found proxy keys in service.json: ' + ($found -join ', '))
+            Invoke-Step ('remove ' + $found.Count + ' proxy key(s) from service.json after a backup') {
+                try {
+                    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+                    $backup = $servicePath + '.bak-' + $stamp
+                    Copy-Item $servicePath $backup -Force -ErrorAction Stop
+                    foreach ($key in $found) { $service.PSObject.Properties.Remove($key) }
+                    ($service | ConvertTo-Json -Depth 20) | Set-Content $servicePath -Encoding UTF8 -ErrorAction Stop
+                    Write-Ok ('proxy keys removed; backup at ' + $backup)
+                } catch {
+                    Write-Warn ('could not repair service.json: ' + $_.Exception.Message)
+                }
+            }
+        }
+    }
+}
 
 Write-Section 'shortcuts'
 $shell = $null
@@ -265,6 +328,7 @@ if (-not $shortcutFound) { Write-Skip 'no product shortcut found' }
 
 Write-Section 'change log'
 $changesFile = Join-Path $root 'changes.md'
+$script:preserved = $null
 if (Test-Path $changesFile) {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     $changesCopy = Join-Path $history ('changes-' + $stamp + '.md')
@@ -272,6 +336,7 @@ if (Test-Path $changesFile) {
         try {
             if (-not (Test-Path $history)) { New-Item -ItemType Directory -Path $history -Force | Out-Null }
             Copy-Item $changesFile $changesCopy -Force -ErrorAction Stop
+            $script:preserved = $changesCopy
             Write-Ok ('kept ' + $changesCopy)
         } catch {
             Write-Warn ('could not preserve changes.md: ' + $_.Exception.Message)
@@ -280,14 +345,43 @@ if (Test-Path $changesFile) {
 } else {
     Write-Skip 'no changes.md to preserve'
 }
+if ($DryRun -and (Test-Path $changesFile)) { $script:preserved = 'planned' }
+if ($script:preserved) {
+    $statusAfterLog = Get-WarpStatus $warp
+    $folderOutcome = if ($KeepLogs) { 'kept, records only' } else { 'removed' }
+    Invoke-Step 'append the reset entry to the preserved change log' {
+        try {
+            $now = (Get-Date).ToUniversalTime()
+            $lines = @(
+                '',
+                '## reset-' + $now.ToString('yyyyMMddTHHmmssZ'),
+                'phase: end',
+                'time: ' + $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'),
+                'actor: reset',
+                'action: return the machine to stock OpenCode plus stock WARP',
+                'from: WARP ' + $statusBefore + '; recorded daemons ' + $sessionDaemons.Count + '; OpenCode running ' + $appRunning,
+                'to: WARP ' + $statusAfterLog + '; product folder ' + $folderOutcome,
+                'location: ' + $root + '; ' + $servicePath + '; WARP tunnel',
+                'revert: nothing to undo; the reset only removes what the product added',
+                ('result: ' + $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' }))
+            )
+            Add-Content -Path $script:preserved -Value ($lines -join "`r`n") -Encoding UTF8 -ErrorAction Stop
+            Write-Ok 'reset entry appended'
+        } catch {
+            Write-Warn ('could not append the reset entry: ' + $_.Exception.Message)
+        }
+    }
+}
 
 Write-Section 'files'
 if (Test-Path $root) {
     if ($KeepLogs) {
-        Invoke-Step ('remove product folder except lane.log, changes.md, journal.json: ' + $root) {
+        Invoke-Step ('remove product folder except logs and records: ' + $root) {
             try {
-                Get-ChildItem $root -Force | Where-Object { $_.Name -notin @('lane.log', 'changes.md', 'journal.json') } | Remove-Item -Recurse -Force -ErrorAction Stop
-                Write-Ok ('kept lane.log, changes.md, journal.json in ' + $root)
+                Get-ChildItem $root -Force | Where-Object {
+                    -not ($_.Name -like 'lane*.log' -or $_.Name -in @('changes.md', 'journal.json'))
+                } | Remove-Item -Recurse -Force -ErrorAction Stop
+                Write-Ok ('kept lane logs, changes.md and journal.json in ' + $root)
             } catch {
                 Write-Warn ('could not fully remove ' + $root)
             }

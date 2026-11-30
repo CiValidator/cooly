@@ -32,6 +32,10 @@ The `location` values are the strings to search on the internet: for example
 - One change writes two entries with the same `id`: `phase: start` with
   `result: pending` before the attempt, and `phase: end` with the outcome after.
   A start with no end is evidence that the machine died mid-change, not an error.
+- `reset` is the one actor that writes a single `phase: end` entry per batch,
+  because its actions are removals and were already reported by the components
+  that made them, or happened while no component was alive to log them. The
+  entry names the batch and the state before and after.
 - One entry is one append under a named mutex, so concurrent writers never
   interleave half a line.
 - Rotate at 1 MB: the file is renamed to `changes-<timestamp>.md` in the same

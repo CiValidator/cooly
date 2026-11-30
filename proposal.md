@@ -238,8 +238,8 @@ way to cover that case is a second, tiny process that is waiting anyway.
 - The child stays in the job with `KILL_ON_JOB_CLOSE`, so the kernel guarantee
   for the proxy and the lane port is unchanged.
 - The reaper waits on the launcher process handle. When the launcher ends it
-  reads `journal.json`. A journal that already says `session_end` with a
-  verified disconnect means work is done and it exits silently.
+  reads `journal.json`. A journal that already records `session_end: true` and
+  `warp_left_connected: false` means work is done and it exits silently.
 - Otherwise it performs the forced reset inside a hard 20 s window measured
   from `session_ended_at` in the journal: `warp-cli disconnect`, readback until
   `Disconnected` or deadline, delete the control token, confirm 41987 and 41988
@@ -865,6 +865,38 @@ pane and in logs. `[index.html, avatar_ui.py]`
   argv is visible in every process listing. `[inferred]`
 - State files are written atomically and read with defaults on any parse error;
   a corrupt journal is quarantined, not deleted.
+
+### Journal schema
+
+`journal.json` is the only file the recovery layers read to decide what to undo.
+Its fields are fixed, and a missing field is never treated as "clean":
+
+```json
+{
+  "generation": "20261201T010203Z-7f3a",
+  "state": "running",
+  "session_started_at": "2026-12-01T01:02:03.004Z",
+  "session_ended_at": "2026-12-01T03:04:05.006Z",
+  "session_end": true,
+  "warp_before": "Disconnected",
+  "warp_left_connected": false,
+  "forced_reset": false,
+  "session_daemons": [
+    { "pid": 20340, "image": "opencode-cli.exe", "started": "2026-12-01T01:02:10.000Z" }
+  ]
+}
+```
+
+- `session_end` is `true` only after the disconnect was verified `Disconnected`.
+  `warp_left_connected` mirrors the last readback and may also be `"unknown"`.
+- `state` is `running`, `stopping` or `ended`. `generation` changes every
+  launch, so a late reaper can never overwrite a newer session's file.
+- `session_daemons` lists only daemons whose start time is after
+  `session_started_at`, with the image name, so the reset can verify a PID was
+  not reused. An entry without a usable start time is never acted on.
+- `reset.ps1` disconnects WARP only when `session_end` is not `true` or
+  `warp_left_connected` is not `false`. Missing or unreadable means "not clean",
+  which can cause one extra disconnect and never a tunnel left on.
 
 ## 8. Rotation and the guard
 
@@ -1510,17 +1542,36 @@ product folder. Safe to run at any time, including twice, and it needs no
 elevation for the default path. A second concurrent copy exits `3` and touches
 nothing (C12.12):
 
-1. If `openunltd.exe` is running, ask to close it; with `-Force`, kill it and let
-   the job object take the child.
-2. If `journal.json` lists `session_daemons`, kill each one whose PID, image and
-   start time still match, so no OpenCode daemon keeps a stale proxy env (C11).
-3. If `journal.json` records a lane session and WARP is now `Connected`, run
-   `warp-cli disconnect` and verify. It never connects; a session that ended must
-   leave the tunnel off (C9).
-4. Delete `%LOCALAPPDATA%\openunltd\`.
-5. Remove the shortcut if one was created.
-6. Compare `opencode.json` and `service.json` with `baseline\` and report any
-   difference. It never restores them, because this product never wrote them.
+1. If `openunltd.exe` is running, stop it and let the job object take the child.
+2. If `journal.json` lists `session_daemons`, stop each one whose PID, image
+   (`opencode-cli.exe` or `opencode-pty.exe`) and start time still match, so no
+   OpenCode daemon keeps a stale proxy env (C11). If `OpenCode.exe` is running,
+   this step is skipped with a warning instead, because stopping its daemon under
+   a live app is worse than leaving it for the next launch.
+3. Read the journal and disconnect WARP only when the last session did **not**
+   end cleanly, or recorded `warp_left_connected` other than `false`. A clean
+   session that the user reconnected by hand afterwards is left exactly as it
+   is. Then poll status for up to 10 s. It never connects, and with no journal it
+   never touches WARP.
+4. Compare `opencode.json` and `service.json` with `baseline\` and report any
+   difference; neither is restored, because this product never writes them.
+5. Repair the one legacy damage the old product could do: if `service.json`
+   (the old product only) contains any of `HTTP_PROXY`, `HTTPS_PROXY`,
+   `ALL_PROXY`, `NO_PROXY` in either case, copy the file to
+   `service.json.bak-<timestamp>` and remove only those keys. The lane never
+   writes this file; the reset is allowed to repair it because that state is the
+   old lockout.
+6. Remove the shortcut if one was created.
+7. Preserve `changes.md` in `%LOCALAPPDATA%\openunltd-history\`, append one
+   `actor: reset` entry describing the batch, then delete
+   `%LOCALAPPDATA%\openunltd\`. With `-KeepLogs`, keep `lane*.log`,
+   `changes.md` and `journal.json` and delete the rest.
+
+The journal fields this depends on are fixed: `session_end` (boolean),
+`warp_left_connected` (boolean or `unknown`), `session_ended_at` (UTC),
+`session_daemons` (array of `{pid, image, started}`) and `generation` (string).
+A missing field is treated as "not clean", which is the safe direction: it can
+only cause one disconnect, never a tunnel left on.
 
 Nothing in this list needs a reboot. The panic path uses only Windows built-ins:
 
@@ -1551,4 +1602,11 @@ pointer.
 DNS servers, `hosts`, adapter metrics, routing table, other VPN profiles, WARP
 registration and service state, Windows proxy settings, OpenCode's
 `drafts.sqlite` and history, OpenCode's detached `opencode-cli`/`opencode-pty`
-daemon when it predates the session, and any other application's configuration.
+daemon when it predates the session, `%LOCALAPPDATA%\openunltd-dev\` (the
+developer folder that holds the throwaway account note), and any other
+application's configuration.
+
+The single exception to "the product never writes a config file" is the legacy
+repair above: `reset.ps1` may strip proxy keys from `service.json` when the old
+product left them there, and only after taking a backup. The lane itself, the
+launcher and the installer never write that file or `opencode.json`.

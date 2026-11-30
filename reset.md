@@ -27,7 +27,9 @@ Only five things, and only three of them are on disk:
 
 Nothing else. No firewall rule, no registry key, no PATH entry, no service, no
 scheduled task, no driver, no `hosts` edit, no system proxy, and no write to
-`opencode.json` or `service.json`.
+`opencode.json` or `service.json` by the lane, the launcher or the installer.
+`reset.ps1` has one narrow exception: it may remove the old product's proxy keys
+from `service.json`, after a backup, because that state is the old lockout.
 
 Because of that, the old lockout state — a persistent proxy pointing at a dead
 port plus a firewall block — cannot be produced by this product. If something
@@ -59,26 +61,33 @@ what.
    spawned during a lane session, stops it after checking that the PID, image
    and start time still match, so it cannot keep a proxy setting that no longer
    works. A daemon that existed before the session is never listed and never
-   touched.
-3. If a lane session ran and WARP is now `Connected`, runs `warp-cli disconnect`
-   and verifies. It never connects. With no journal entry, it leaves WARP
-   exactly as it is.
+   touched. If OpenCode itself is running, this step is skipped and reported:
+   close the app first.
+3. Reads `journal.json` again to decide about WARP. It disconnects only when the
+   last session did **not** end cleanly, or recorded that it left the tunnel on.
+   A session that ended cleanly and a tunnel you reconnected by hand afterwards
+   are both left alone. With no journal, WARP is never touched.
 4. Compares `opencode.json` and `service.json` with the hashes stored in
-   `baseline\`. It reports a difference and never restores them, because this
-   product never wrote them.
-5. Removes the product shortcut if one exists and points at `openunltd.exe`.
-6. Deletes `%LOCALAPPDATA%\openunltd\` (with `-KeepLogs`, keeps `lane.log`,
+   `baseline\`. It reports a difference and never restores `opencode.json`.
+5. Repairs the one legacy damage the old product could do: if `service.json`
+   holds `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` in either case,
+   it copies the file to `service.json.bak-<timestamp>` and removes only those
+   keys. The lane never writes that file; the reset is allowed to clean it
+   because that was the old lockout.
+6. Removes the product shortcut if one exists and points at `openunltd.exe`.
+7. Deletes `%LOCALAPPDATA%\openunltd\` (with `-KeepLogs`, keeps `lane*.log`,
    `changes.md` and `journal.json` in place). Before deleting, it copies
    `changes.md` to
    `%LOCALAPPDATA%\openunltd-history\changes-<timestamp>.md`, so the record of
-   what happened survives the reset.
-7. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
-8. Removes stale user-PATH entries pointing into either folder.
-9. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
-   in an elevated shell.
-10. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
+   what happened survives the reset, and appends one `actor: reset` entry to
+   that copy describing the batch.
+8. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
+9. Removes stale user-PATH entries pointing into either folder.
+10. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
+    in an elevated shell.
+11. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
     `-RemoveLegacyTasks` in an elevated shell.
-11. Verifies that ports `41987`/`41988` are free, no `openunltd` process
+12. Verifies that ports `41987`/`41988` are free, no `openunltd` process
     remains, and prints the final WARP status.
 
 Safe to run twice. Every step tolerates "already gone". A second copy started while
@@ -165,6 +174,17 @@ OpenCode starts a fresh one. You can also stop it yourself:
 Stop-Process -Name opencode-cli -Force
 ```
 
+**Chats fail the same way every time, even after closing OpenCode.**
+Check the app's own service descriptor for a leftover proxy:
+
+```powershell
+Get-Content "$env:USERPROFILE\.config\opencode\service.json"
+```
+
+If it contains `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY`, that is
+the old product's lockout. `reset.ps1` removes only those keys and keeps the
+rest, after a `service.json.bak-<timestamp>` backup. Do not delete the file.
+
 **After a crash or power loss.**
 Nothing persists except the folder. Run the fast path. If WARP was left connected,
 the journal tells the script to disconnect it; without a journal, check
@@ -187,7 +207,10 @@ warp-cli status                                            # Disconnected after 
 - OpenCode's background service, `opencode-cli.exe` and `opencode-pty.exe`, if it
   was already running before the session. It is not the lane and it is not
   stopped by the reset.
-- `opencode.json` and `service.json`, beyond a read-only hash comparison.
+- `opencode.json`, always. `service.json` is only ever cleaned of the old
+  product's proxy keys, after a backup; nothing else in it is changed.
+- `%LOCALAPPDATA%\openunltd-dev\`, the developer folder with the throwaway
+  account note. It is outside the product and the reset leaves it alone.
 - WARP's registration, mode, scope and service state. The reset can call
   `connect`; it never starts or stops the service.
 - DNS servers, `hosts`, routes, adapter settings, other VPN profiles, and
