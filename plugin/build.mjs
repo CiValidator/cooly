@@ -6,31 +6,35 @@ import { fileURLToPath } from 'node:url'
 const root = dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 
-// The GUI loader evaluates a single file and reads both exports from it, so the
-// renderer and main surfaces are bundled together behind one entry.
-const entry = [
-  'export { main } from "./lane/main"',
-  'export { setup } from "./gui/setup"',
-].join('\n')
-
 await mkdir(join(root, 'dist'), { recursive: true })
 
-await build({
-  stdin: {
-    contents: entry,
-    loader: 'ts',
-    resolveDir: join(root, 'src'),
-    sourcefile: 'src/entry.ts',
-  },
+const shared = {
   bundle: true,
-  format: 'cjs',
   platform: 'node',
   target: 'node22',
-  jsx: 'automatic',
-  external: ['electron', 'react', 'react/jsx-runtime'],
-  define: { __COOLY_VERSION__: JSON.stringify(`${pkg.version}`) },
   sourcemap: true,
-  outfile: join(root, 'dist', 'gui.cjs'),
-  banner: { js: `/* ${pkg.name} ${pkg.version} */` },
   absWorkingDir: root,
+  banner: { js: `/* ${pkg.name} ${pkg.version} */` },
+}
+
+// The CLI loads the server half into the process that talks to providers.
+await build({
+  ...shared,
+  entryPoints: [join(root, 'src', 'server.ts')],
+  format: 'esm',
+  outfile: join(root, 'dist', 'server.js'),
+  packages: 'external',
+  define: { __COOLY_VERSION__: JSON.stringify(pkg.version) },
+})
+
+// The desktop evaluates one CommonJS file and reads a default-exported
+// `Plugin.define`; the host supplies these modules, so they stay external.
+await build({
+  ...shared,
+  entryPoints: [join(root, 'src', 'gui', 'index.ts')],
+  format: 'cjs',
+  jsx: 'automatic',
+  outfile: join(root, 'dist', 'gui.cjs'),
+  external: ['electron', 'react', 'react/jsx-runtime', '@opencode/plugin/gui', '@opencode/plugin/gui/main', 'effect'],
+  define: { __COOLY_VERSION__: JSON.stringify(pkg.version) },
 })

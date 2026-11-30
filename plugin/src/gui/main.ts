@@ -1,0 +1,28 @@
+// NEVER RUN OR TEST UNLESS EXPLICITLY SAID
+import { call } from './api'
+import { Cooly } from './ipc'
+
+/**
+ * Electron main. It holds no lane state: the listener and the control API live
+ * in the OpenCode CLI process. This file only reads the token, which never
+ * leaves main, and forwards the renderer's requests to loopback.
+ */
+interface MainContext {
+  provide?(token: unknown, impl: Record<string, unknown>): void
+  onCleanup?(fn: () => void | Promise<void>): void
+}
+
+export function main(ctx: unknown): void {
+  const c = ctx as MainContext | undefined
+
+  const json = async (route: string, method: 'GET' | 'POST', body?: string) => {
+    const result = await call(route, method, body)
+    return JSON.stringify(result.body)
+  }
+
+  c?.provide?.(Cooly, {
+    health: () => json('/health', 'GET'),
+    warp: () => json('/warp', 'GET'),
+    control: (body: string) => json('/control', 'POST', String(body)),
+  })
+}
