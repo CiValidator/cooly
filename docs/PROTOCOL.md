@@ -1,60 +1,61 @@
 # Wire protocol
 
-This file is the contract between three processes and nothing else:
+This file is the contract between three actors and nothing else:
 
-- the **child**, a single Go binary in `--child` mode, which owns both loopback
-  listeners, every `warp-cli` call, all probes, rotation and the state files;
-- the **launcher**, a Go process that starts the child, sets the environment for
-  OpenCode only, and holds the job object. It reads the protocol as a client;
-- the **pane**, a TypeScript UI inside OpenCode. It reads the token, calls the
-  control API, and renders what the child says. It never spawns, binds, kills or
-  writes a state file.
+- the **launcher**, `cooly.exe`, a small Go binary. It takes the single-instance
+  mutex, writes the journal, connects WARP, writes the control token, sets the
+  proxy environment for OpenCode only, starts OpenCode Desktop, waits for it,
+  then disconnects WARP and closes the session. It listens on nothing and has no
+  API.
+- the **server plugin**, TypeScript running inside the `opencode-cli.exe` service
+  process. It owns `127.0.0.1:41987` (the lane proxy), `127.0.0.1:41988` (the
+  control API), every `warp-cli` call, every probe, rotation, `state.json` and
+  `lane.log`.
+- the **GUI plugin**, TypeScript in the OpenCode desktop app. It renders the
+  panel and the composer pill, reads the token, and calls the control API. It
+  never binds, spawns, kills or writes a state file.
 
-The child is the only actor. The other two are clients with different privileges:
-the launcher may shut the child down, the pane may not. Everything below is what
-they can rely on, and nothing below is optional.
+Only the server plugin acts. The other two are clients with different
+privileges: the launcher may end the session, the GUI may not.
 
 ## 1. Ports and transport
 
-Two listeners, both IPv4, both bound to the loopback address and never to `::`,
-`0.0.0.0` or an interface address:
+Two listeners, both IPv4, both bound to `127.0.0.1` and never to `::`, `0.0.0.0`
+or an interface address:
 
 | Address | Owner | Purpose |
 | --- | --- | --- |
-| `127.0.0.1:41987` | child | HTTP/CONNECT proxy |
-| `127.0.0.1:41988` | child | control API |
+| `127.0.0.1:41987` | server plugin | HTTP/CONNECT proxy |
+| `127.0.0.1:41988` | server plugin | control API |
 
-`41987` carries proxy traffic and is documented only for what the child
+`41987` carries proxy traffic and is documented only for what the plugin
 guarantees: it accepts `CONNECT`, it answers every request whether the lane is
-pinned to WARP or dialling direct, and it is closed only during shutdown. It is
-never authenticated with the control token; the token exists for `41988` alone.
+pinned to WARP or dialling direct, and it is closed only when the plugin is
+unloaded. It is never authenticated with the control token; the token exists for
+`41988` alone.
 
-`41988` carries JSON only and always requires the token (section 2).
-`41989` is deliberately unused: the launcher listens on nothing. `40000` and
-`42914` belong to WARP and to OpenCode's managed service; this product neither
-binds nor probes them.
+`41988` carries JSON only and always requires the token (section 2). `41989` is
+deliberately unused: the launcher listens on nothing. `40000` and `42914` belong
+to WARP and to OpenCode's managed service; this product neither binds nor probes
+them.
 
 Plain HTTP, no TLS, no cookies, no redirects. Every request and reply body is
 `application/json` except where an endpoint says otherwise. Both listeners are
-bound without `SO_REUSEADDR`, so a second child fails to bind instead of
-silently sharing the port; that failure surfaces as the single-instance exit in
-section 12.
-
-The launcher's readiness wait is an ordinary `GET /health`. There is no separate
-readiness path and no plain-text probe endpoint.
+bound without `SO_REUSEADDR`, so a second lane fails to bind instead of silently
+sharing the port.
 
 ## 2. Authentication
 
-The child writes a control token to
+The launcher writes a control token to
 
 ```
 %LOCALAPPDATA%\cooly\token
 ```
 
-at start, before `41988` begins listening, and deletes it at exit. The file
+before it starts OpenCode, and deletes it when the session ends. The file
 contains exactly 64 lowercase hexadecimal characters (32 random bytes) followed
-by a single trailing newline. No prefix, no JSON, no expiry. The file carries an
-ACL that grants the current user only.
+by a single trailing newline. No prefix, no JSON, no expiry. The file inherits
+the `%LOCALAPPDATA%` ACL, which grants the current user only.
 
 Every request to `41988` must carry
 
@@ -77,14 +78,45 @@ not allowed, so an unauthenticated caller learns only that the port is open.
 
 The token is never passed in argv, never written into an environment variable,
 never appears in a log line, and never appears in a URL or query string. The
-launcher does not read it. The pane reads it once from the file; if the file is
-missing, unreadable, or was not written by the running build, the pane shows that
-and stays inert.
+launcher does not keep a copy after it writes the file. The GUI plugin reads it
+once; if the file is missing, unreadable, or was not written by the running
+build, the panel shows that and stays inert.
 
 The proxy listener `41987` has no token. Access to it is controlled by it being
 loopback-only.
 
-## 3. Common conventions
+## 3. The environment contract
+
+The lane only exists because a process on the machine is listening on `41987`.
+That is the whole fail-open design, and it has three rules:
+
+1. The launcher sets `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, `http_proxy` to
+   `http://127.0.0.1:41987` and `NO_PROXY`, `no_proxy` to the provider hosts plus
+   loopback, in the environment of `OpenCode.exe` only. It never writes these to
+   a file, the registry, a profile, or `service.json`, and it never touches its
+   own parent environment.
+2. The server plugin binds `41987` during activation, which happens while the
+   `opencode-cli.exe` service is starting and before any provider request. It
+   then re-asserts the same six variables in its own process, so the values it
+   verified are the values the CLI uses.
+3. If the plugin cannot bind, it **deletes** those six variables from its own
+   process and logs
+   `WARN lane fail-open: listener unavailable, dialling direct`. Provider traffic
+   then goes direct through the connected WARP tunnel. A live proxy environment
+   aimed at a closed port is a contract violation, and this is the only path
+   that could produce one.
+
+`NO_PROXY` always contains `127.0.0.1`, `localhost`, `::1`, every provider host
+derived from `opencode.json` (`providers.*.settings.baseURL` and the built-in
+`api.tokenrouter.com`), and `41987`, `41988`. Provider traffic therefore never
+enters the proxy. That is a routing rule, not a preference.
+
+The embedded browser panes inside the desktop app set their own per-tab
+`fixed_servers` proxy and are outside this contract. The Chromium renderer and
+the updater read the Windows system proxy, not these variables, so the lane
+changes neither.
+
+## 4. Common conventions
 
 - All timestamps are UTC, RFC 3339 with milliseconds and a literal `Z`, for
   example `2026-12-01T01:02:03.004Z`.
@@ -93,28 +125,28 @@ loopback-only.
   field is a status word, or as the value `true`/`false` where the field is a
   boolean. A reader treats a missing field the same way it treats a corrupt
   file: as "not clean", never as "clean".
-- The child answers with `200` when it has done what the caller asked, `202`
-  when it has accepted work that finishes after the reply, `400` for a malformed
-  or closed-set-invalid request, `401` for authentication, `404` for an unknown
+- The plugin answers `200` when it has done what the caller asked, `202` when it
+  has accepted work that finishes after the reply, `400` for a malformed or
+  closed-set-invalid request, `401` for authentication, `404` for an unknown
   path, `405` for a known path with the wrong method, and `409` when an
   identical long-running action is already in flight. `500` is reserved for a
   bug and is always accompanied by one `ERROR` log line.
-- A `4xx` reply means nothing was changed. The child validates the whole request
-  body before it applies any part of it.
+- A `4xx` reply means nothing was changed. The plugin validates the whole
+  request body before it applies any part of it.
 - Replies are small, single-shot, and complete. There is no streaming endpoint,
-  no long poll and no SSE. The pane polls every 3 s and may force one refresh.
+  no long poll and no SSE. The panel polls every 3 s and may force one refresh.
 - Idempotency is stated per endpoint. Repeating an idempotent call with the same
   body has the same effect as calling it once, and both calls answer with the
   same status and the same body.
 
-Status codes in this document are the whole set the launcher and the pane may
-branch on. Anything else is treated as a broken child.
+Status codes in this document are the whole set the panel may branch on.
+Anything else is treated as a broken plugin.
 
-## 4. `GET /health`
+## 5. `GET /health`
 
-The one endpoint that describes the child. The launcher calls it once at start
-and once at the 20 s deadline; the pane calls it on every poll. Safe, read-only,
-idempotent, no side effects.
+The one endpoint that describes the lane. The panel calls it on every poll; the
+launcher never calls it, because the plugin starts after OpenCode does. Safe,
+read-only, idempotent, no side effects.
 
 Request: no body, no query parameters.
 
@@ -147,11 +179,15 @@ Reply `200`:
 Field meaning:
 
 - `state` is `running`, `bypass` or `stopping`. `bypass` is the fail-open latch:
-  the child is alive, `41987` is still listening, and every new connection is
-  dialled direct. `stopping` is entered on `POST /shutdown` and is never left.
+  the plugin is alive, `41987` is still listening, and every new connection is
+  dialled direct. `stopping` is entered when the plugin unloads and is never
+  left.
 - `mode` is `lane` or `bypass`, and mirrors what `41987` does right now.
-- `generation` is the journal generation (section 10) of the current session,
-  so a client can tell a restarted child from the one it was talking to.
+- `pid` is the `opencode-cli.exe` process id, because that is the process that
+  owns the listener.
+- `generation` is the journal generation of the current session, read from
+  `journal.json`, so a client can tell a restarted lane from the one it was
+  talking to.
 - `since` is when the current `mode` began.
 - `last_success` is the last probe that returned any HTTP answer, including
   `403` and `429`. `failures` is the current consecutive failed-probe count.
@@ -175,16 +211,16 @@ Field meaning:
 
 `level` is `bad`, `warn` or `info`. `fix` is one of the closed set
 `restart_proxy`, `rebind_port`, `connect_warp`, `repair_warp`, `reroll_edge`,
-`refresh_config`, `restart_child`, `open_warp_app`, and is `null` when no
-automated fix applies. `fix_label` is the exact text the pane shows; the pane
+`refresh_config`, `restart_lane`, `open_warp_app`, and is `null` when no
+automated fix applies. `fix_label` is the exact text the panel shows; the panel
 never invents a label.
 
 `200` is returned in every `state`, including `bypass` and `stopping`, because a
-degraded lane is still an answerable child. A client that sees `401`, a
+degraded lane is still an answerable plugin. A client that sees `401`, a
 connection error, a timeout, or a body it cannot parse must treat the lane as
 unavailable and must not retry in a loop.
 
-## 5. `GET /warp`
+## 6. `GET /warp`
 
 WARP's own status call, separate from the network probe. Safe, read-only,
 idempotent. Never returns an HTTP error to report tunnel state: the state word is
@@ -205,22 +241,22 @@ Reply `200`:
 - `status` is exactly one of `connected`, `disconnected`, `not_running`,
   `unknown`.
 - `not_running` means the WARP daemon did not answer at all. It is a different
-  fact from `disconnected`, and the pane labels it "WARP not connected".
+  fact from `disconnected`, and the panel labels it "WARP not connected".
 - `unknown` means the daemon answered but the output could not be classified.
   It is never treated as connected and never triggers a rotation.
-- `detail` is the raw readback, or `null`. If the status is `unknown`, the child
+- `detail` is the raw readback, or `null`. If the status is `unknown`, the plugin
   has written the raw output once to `lane.log` for this session.
-- `readback_at` is when the child last asked, not when this request arrived. A
-  cached answer younger than 12 s may be returned; older than that the child
+- `readback_at` is when the plugin last asked, not when this request arrived. A
+  cached answer younger than 12 s may be returned; older than that the plugin
   asks again.
 
 `status` reflects a live status read plus readback, never a zero exit code from
 `warp-cli`, and never an inference from a failed model request.
 
-## 6. `POST /control`
+## 7. `POST /control`
 
-The single action surface for the pane. One closed set of action names; the
-child never accepts a free-form command, a shell string, a file path or a
+The single action surface for the panel. One closed set of action names; the
+plugin never accepts a free-form command, a shell string, a file path or a
 program name.
 
 Request:
@@ -234,7 +270,7 @@ sibling fields. Any other `action`, any missing required argument, or any
 argument of the wrong type is `400` with `{"error":"bad_request","detail":"..."}`
 and changes nothing.
 
-Common reply `202` — work accepted, and a pane toggle that completes inline may
+Common reply `202` — work accepted, and a toggle that completes inline may
 answer `200` with the same body:
 
 ```json
@@ -246,19 +282,19 @@ answer `200` with the same body:
 }
 ```
 
-`message` is one short sentence the pane may show verbatim. `state` is the
-child's state after the call. Action-specific fields are listed in the table.
+`message` is one short sentence the panel may show verbatim. `state` is the
+lane's state after the call. Action-specific fields are listed in the table.
 
 | `action` | Arguments | Effect |
 | --- | --- | --- |
 | `stop_lane` | none | Enters `bypass`: new connections dial direct. `41987` stays open and keeps answering. |
 | `resume_now` | none | Leaves `bypass` and pins OpenCode hosts to WARP again, subject to recovery rules. Refused during a rotation. |
 | `rotate_now` | none | Starts a manual rotation immediately. Manual beats wall and timer, and cancels a pending lower-priority rotation. |
-| `repair_everything` | none | Identical to `POST /repair` (section 7) with no body. |
-| `restart_child` | none | Acknowledges, then exits so the launcher can restart it. The pane confirms first because a stream drops. |
+| `repair_everything` | none | Identical to `POST /repair` (section 8) with no body. |
+| `restart_lane` | none | Closes and rebinds `41987` and `41988` in place. The panel confirms first because a stream drops. |
 | `warp_launch` | none | Starts the WARP app through one fixed path, with no user input and no shell. Polling `/warp` is the caller's job. |
 | `clear_blacklist` | none | Clears the day-scoped `/64` blacklist. |
-| `copy_diagnostics` | none | Returns `diagnostics`, a JSON string. The pane copies it; the child never touches the clipboard. |
+| `copy_diagnostics` | none | Returns `diagnostics`, a JSON string. The panel copies it; the plugin never touches the clipboard. |
 | `auto_resume` | `on: bool` | Persists the toggle and echoes the effective value. |
 | `auto_rotate` | `on: bool`, `seconds: int` | Persists the toggle and interval; `seconds` is required when `on` is `true`. |
 | `strict` | `on: bool` | Strict per-host bypass. It may refuse an OpenCode request; it can never make provider access depend on the lane. |
@@ -281,34 +317,31 @@ Failure cases, each with a stated status:
   `{"error":"busy","detail":"rotation in progress"}`; the running rotation is
   not disturbed and no second one is queued.
 - `resume_now` while a rotation is running: `409`, same shape.
-- `restart_child` while the child is already `stopping`: `409`.
-- `repair_everything` while a repair is running: `409` (section 7).
+- `restart_lane` while the lane is already `stopping`: `409`.
+- `repair_everything` while a repair is running: `409` (section 8).
 - Any action while `stopping`: `409`, and within 2 s the listener closes and the
   call becomes a connection error.
 
 Idempotency: every toggle is idempotent for the same body. `stop_lane` and
 `clear_blacklist` are idempotent. `resume_now` is idempotent when the lane is
 already in `lane` mode (answers `200` with "already live"). `rotate_now` and
-`restart_child` are the two actions that ask for a new event, so a repeat after
-the first completed is a new request, not a duplicate; the child does not
+`restart_lane` are the two actions that ask for a new event, so a repeat after
+the first completed is a new request, not a duplicate; the plugin does not
 deduplicate requests that arrive at different times.
 
-The child may refuse an action it cannot honour. A refusal is a `200` with
+The plugin may refuse an action it cannot honour. A refusal is a `200` with
 `"accepted": false` and a `message` plus `detail` naming the reason, when the
 action is valid but not possible right now for a reason other than busy. It is
-never a silent no-op and never an optimistic success: the pane renders the reply
-as received and refreshes health afterwards.
+never a silent no-op and never an optimistic success: the panel renders the
+reply as received and refreshes health afterwards.
 
-## 7. `POST /repair`
+## 8. `POST /repair`
 
 "Repair everything", as one bounded action. This is the same work the
 `repair_everything` control action performs, and both share one single-flight
-lock, so a pane button and a launcher call cannot run it twice.
+lock, so a panel button and an automatic repair cannot run it twice.
 
 Request: `{}` or no body.
-
-Until the repair ladder exists (phase 7) the child answers `501` with
-`{"error":"not_implemented"}`; the shape below is what phase 7 must produce.
 
 Reply `200`:
 
@@ -323,19 +356,18 @@ Reply `200`:
 }
 ```
 
-- The child computes health at entry, runs applicable fixes worst-first, each at
+- The plugin computes health at entry, runs applicable fixes worst-first, each at
   most once, up to two rounds, inside a 30 s total budget.
-- `done`, `failed` and `manual` are always arrays. `manual` lists what the child
+- `done`, `failed` and `manual` are always arrays. `manual` lists what the plugin
   will not do and what the human must do; it is not an error.
 - `repair_warp` is deferred while a model response is streaming, for at most
   60 s, then runs. That deferral counts against the caller's patience, not
   against the 30 s of work.
-- `restart_child` is never deferred, but the pane asks for confirmation before
+- `restart_lane` is never deferred, but the panel asks for confirmation before
   calling it because it drops the stream.
 - `health` is freshly computed after the last fix, so the caller does not need a
   second call to learn the result.
-- Every fix that changes something appends one `actor: child` line pair to
-  `changes.md`.
+- Every fix that changes something appends one line pair to `changes.md`.
 
 Failure cases:
 
@@ -348,68 +380,12 @@ twice; a fix that finds nothing to do reports `"result": "skipped"` in `done`
 rather than repeating work. The endpoint is not deduplicated across time, only
 single-flight at any instant.
 
-## 8. `POST /shutdown`
-
-The launcher's way to end the child. The pane has no access to it in the UI, but
-it is the same token-gated port, so the rule is procedural, not technical: a
-pane build that calls this endpoint is a bug.
-
-Request: `{}` or no body.
-
-Reply `202`:
-
-```json
-{ "ok": true, "accepted": true, "state": "stopping",
-  "message": "shutdown accepted" }
-```
-
-The generation that this reply would otherwise carry is readable from
-`GET /health` and from the journal; the launcher already has it from its
-readiness call, so it is not repeated here.
-
-The reply is sent **before** the work starts, so the caller's deadline is never
-spent waiting on a `warp-cli` call. The work that follows, in this order:
-
-1. stop accepting new proxy connections and give in-flight requests 2 s;
-2. close `41987`;
-3. write `state: stopping` to `state.json` and to the journal, and never a
-   running state again;
-4. replay the journal in reverse;
-5. run `warp-cli disconnect` exactly once, unconditionally, and read status
-   every second until `Disconnected` or the deadline;
-6. write the final journal entry with `session_end` and `warp_left_connected`;
-7. delete the token file, close `41988`, exit.
-
-Client timeouts, which are part of the contract:
-
-- The launcher gives the request **2 s**. If the reply does not arrive, the call
-  is abandoned, the fact is written to `lane.log`, and the launcher proceeds to
-  close the job at 10 s.
-- The child has 10 s for steps 1 to 7 measured from the arrival of the request.
-  A child that is still working at 10 s is killed with the job.
-- The remaining deadline belongs to the reaper (section 11), which measures from
-  `session_ended_at` in the journal and never runs past it.
-
-Idempotency: yes, fully. A second call while `state` is `stopping` answers
-`202` with `"already_stopping": true` and changes nothing, does not reset a
-timer, does not run `warp-cli` again. A call after the child has exited cannot
-happen over this API because `41988` is closed; the caller sees a connection
-error and treats that as "already gone".
-
-Failure cases:
-
-- No token or a wrong token: `401`, and the child keeps running.
-- A malformed body: `400`, and the child keeps running.
-- Disconnect refused or not verified by the deadline: the child still exits, with
-  exit code 3 (section 12), and the journal records
-  `warp_left_connected: true` or `"unknown"`.
-
 ## 9. `state.json`
 
-The child's own liveness record, written atomically (temp file in the same
+The plugin's own liveness record, written atomically (temp file in the same
 folder, then rename) and read with defaults on any parse error. It is not a
 recovery input in the way the journal is; it is what a reader looks at to see
-whether the child thinks it is running.
+whether the lane thinks it is running.
 
 ```json
 {
@@ -433,8 +409,8 @@ whether the child thinks it is running.
 - `version` is the schema version, integer `1`. A reader that finds any other
   number treats the file as unreadable and uses defaults.
 - `state` is `running`, `bypass`, `stopping`, or `stopped` when no session is
-  recorded; `pid` is the child's process id; `started_at` is when this child
-  process began.
+  recorded; `pid` is the `opencode-cli.exe` pid; `started_at` is when this lane
+  began.
 - `listen` is what was actually bound, so a reader never assumes a port.
 - `last_probe.result` uses the probe vocabulary `ok`, `proxy_down`, `offline`,
   `timeout`, `upstream`, `checking`, `unknown`; `latency_ms` may be `null`.
@@ -447,8 +423,9 @@ alive. Only `/health` is proof.
 
 ## 10. `journal.json`
 
-The only file the recovery layers read to decide what to undo. Everything in it
-is always present; a missing field is never treated as "clean", and a file that
+The only file the recovery layers read to decide what to undo. It is owned by the
+launcher and by nothing else; the plugin never writes it. Everything in it is
+always present; a missing field is never treated as "clean", and a file that
 cannot be parsed is quarantined beside itself and replaced, never deleted.
 
 ```json
@@ -471,7 +448,7 @@ cannot be parsed is quarantined beside itself and replaced, never deleted.
   session's entry. A reaper compares `generation` before it writes and does
   nothing if it does not match.
 - `state` is `running`, `stopping` or `ended`.
-- `session_started_at` is written before the first listener binds.
+- `session_started_at` is written before WARP is touched.
 - `session_ended_at` is written by the launcher when the OpenCode process exits,
   and is `null` until then. It starts the 20 s clock.
 - `session_end` is `true` only after the disconnect was verified
@@ -497,12 +474,16 @@ identity. The next launch or `reset.ps1` kills an entry only when PID, image and
 start time all still match; a daemon that predates the session is never in this
 list and is never touched.
 
+Rotation is deliberately not a journal event. A rotation ends with WARP
+connected and the lane running, or with the lane in `bypass`; neither changes
+what a reset must undo, which is only "disconnect if the session did not end
+clean". Rotation is recorded in `state.json`, in `lane.log` and in `changes.md`.
+
 Writing rules that the recovery layers depend on:
 
 - Written atomically, every time, in the same folder as the file it replaces.
   No reader ever sees a half-written journal.
-- Written before the first WARP change of the session, before each rotation,
-  and before each disconnect.
+- Written before the first WARP change of the session and before each disconnect.
 - A corrupt journal is moved aside with a timestamped suffix and a fresh one is
   created. It is never deleted, because it is the only record of what was done.
 - `session_end: true` together with `warp_left_connected: false` is the only
@@ -513,41 +494,64 @@ Writing rules that the recovery layers depend on:
 
 ## 11. Who reads what, and when
 
-- **Launcher, at start:** journal, then `state.json` is ignored, then it starts
-  the child and polls `GET /health` for up to 3 s. No `/health` before the
-  deadline means OpenCode is not started.
-- **Launcher, at OpenCode exit:** writes `session_ended_at`, calls
-  `POST /shutdown` with a 2 s timeout, closes the job at 10 s, and lets the
-  reaper finish anything still missing by `session_ended_at + 20 s`.
+- **Launcher, at start:** takes `Local\cooly-lane`, waits up to 20 s for a reaper
+  from a previous session, reads the journal and kills a recorded leaked daemon
+  that still matches PID, image and start time, disconnects WARP if the last
+  journal entry was not clean, writes a fresh journal generation, reads
+  `opencode.json` for provider hosts, writes the token, sets the proxy
+  environment, starts `OpenCode.exe`, records its daemons, and waits.
+- **Launcher, at OpenCode exit:** writes `session_ended_at`, runs
+  `warp-cli disconnect` once, reads status every second until `Disconnected` or
+  a 10 s deadline, writes `session_end` and `warp_left_connected`, deletes the
+  token, closes the job, exits. It never calls an HTTP API, because there is
+  none.
 - **Reaper:** reads the journal only when the launcher handle closes. It
   disconnects WARP, verifies, deletes the token, confirms both ports are free,
   rewrites the journal with `forced_reset: true` and the result, and exits. It
   has no listener, no proxy and no health endpoint, and it never connects WARP.
-- **Pane:** reads the token once, then `GET /health` every 3 s, `GET /warp` on
-  demand, and acts only through `POST /control` and `POST /repair`. Without a
-  child it says "lane off: launch with cooly" and nothing is clickable.
+- **Server plugin, at activation:** reads `journal.json` for `generation` and
+  `opencode.json` for bypass hosts, binds both ports, sets
+  `state: running`, starts the probe loop and the rotation timer. At unload it
+  closes both listeners, writes `state: stopped` and replaces `process.env` proxy
+  values with nothing, so a dying lane cannot leave a live environment behind.
+- **GUI plugin:** reads the token once, then `GET /health` every 3 s, `GET /warp`
+  on demand, and acts only through `POST /control` and `POST /repair`. Without a
+  listening `41988` it says "lane off: launch with cooly" and nothing is
+  clickable.
 
-## 12. Process contract
+## 12. Launcher process contract
 
-The child accepts `--child`, `--version` and `--log-level`. `--reaper <pid>` is
-accepted by the same binary and belongs to the launcher's flow, not to this API.
+`cooly.exe` has no API, no listener and no JSON. It accepts:
+
+| Flag | Meaning |
+| --- | --- |
+| `--version` | print the version and exit `0` |
+| `--log-level <level>` | `debug`, `info`, `warn`, `error`; default `info` |
+| `--reaper <pid>` | reaper mode for the given launcher pid; exits silently when the journal is already clean |
+| `--no-launch` | do every bootstrap step and exit without starting OpenCode, for diagnostics |
 
 Exit codes that a caller may branch on:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | clean: listeners closed, WARP verified disconnected |
-| `2` | another child already owns the lane; prints "lane already running, pid N" and binds nothing |
-| `3` | shutdown completed but the WARP disconnect was not verified |
+| `0` | clean: OpenCode exited, WARP verified disconnected, token removed |
+| `2` | another launcher owns the lane; prints "lane already running, pid N" and starts nothing |
+| `3` | OpenCode exited but the WARP disconnect was not verified |
+| `4` | bootstrap failed before OpenCode started; nothing is left behind |
 
-Any other non-zero exit is a start refusal, for example an unreadable
-`opencode.json` that yields no provider host, and the reason is in `lane.log`.
-A start refusal never leaves a listener behind.
+Any other non-zero exit is a start refusal, and the reason is in `launcher.log`.
 
-One lane per user: one child, one `41987`, one `41988`, one job object. A second
-launcher exits `2` without touching the running lane.
+One lane per user: one launcher, one `41987`, one `41988`, one job object. A
+second launcher exits `2` without touching the running lane.
 
 ## 13. `lane.log` and retention
+
+Two writers, one format, both under `%LOCALAPPDATA%\cooly\logs`:
+
+- `lane.log`, written by the server plugin, component `lane`, `proxy`, `warp`,
+  `guard`, `control`, `repair`.
+- `launcher.log`, written by the launcher and the reaper, component `launcher`,
+  `reaper`.
 
 One line per event, UTF-8, LF, no wrapping:
 
@@ -558,24 +562,23 @@ One line per event, UTF-8, LF, no wrapping:
 - The timestamp is UTC, RFC 3339 with milliseconds and `Z`.
 - `LEVEL` is one of `DEBUG`, `INFO`, `WARN`, `ERROR`, uppercase, fixed width by
   convention.
-- `component` is one token with no spaces, for example `child`, `proxy`, `warp`,
-  `guard`, `snoop`, `control`, `repair`, `launcher`, `reaper`.
+- `component` is one token with no spaces.
 - `message` is the rest of the line. It carries the facts that make a line
   actionable, and it never carries the control token, a provider key, or a full
   request body. Newlines inside a message are escaped, so one event is one line.
 - A request line names the host, the route (`warp` or `direct`), the status and
   the elapsed milliseconds.
-- The 20 s budget is written as one `INFO child` line at exit, with each item's
+- The 20 s budget is written as one `INFO reaper` line at exit, with each item's
   final state.
 
-Rotation and retention:
+Rotation and retention, applied to both files independently:
 
-- The live file is `lane.log`. At each hourly boundary it is renamed to
-  `lane-<YYYYMMDDTHH>.log` in the same folder and a new `lane.log` starts.
+- The live file is `<name>.log`. At each hourly boundary it is renamed to
+  `<name>-<YYYYMMDDTHH>.log` in the same folder and a new `<name>.log` starts.
 - Every file older than 24 hours is deleted at each rotation and at every start.
   That is 24 files, no compression, no archive, exactly one day.
-- Rotation and appends are serialised under one named mutex, so a writer appends
-  to either the old file or the new one and no line is lost.
+- Rotation and appends are serialised inside each writer, so a writer appends to
+  either the old file or the new one and no line is lost.
 - `journal.json` and `changes.md` are records, not logs, and are outside this
   window. `changes.md` keeps its own 1 MB rotation and is never deleted by the
   product.
@@ -584,15 +587,16 @@ Rotation and retention:
 
 For the avoidance of doubt, because the old lane failed by adding these:
 
-- No endpoint starts a lane. The pane can stop, resume, repair and rotate, but
-  only the launcher creates a child.
+- No second executable beyond the launcher. The plugin process is
+  `opencode-cli.exe`; there is no separate proxy, daemon, tray app or service.
+- No endpoint starts a lane. The panel can stop, resume, repair and rotate, but
+  only launching OpenCode through `cooly.exe` creates a lane.
 - No endpoint accepts a shell command, a program name, a URL to fetch, a file
   path to write, or a PID to kill as caller-supplied data. `warp_launch` is one
-  fixed path inside the child.
+  fixed path inside the plugin.
 - No endpoint writes `opencode.json` or `service.json`, and none changes WARP
   mode, scope, or the registration.
 - No endpoint proxies, listens on, or reports port `40000`, and none probes
   `42914` except as a read-only conflict signal.
-- No separate WARP launch endpoint, no readiness alias, no SSE, no webhook, no
-  callback: `GET /health`, `GET /warp`, `POST /control`, `POST /repair` and
-  `POST /shutdown` are the whole surface.
+- No shutdown endpoint. The lane ends when its host process ends, and the
+  launcher's disconnect is what makes that safe.

@@ -1647,3 +1647,58 @@ The single exception to "the product never writes a config file" is the legacy
 repair above: `reset.ps1` may strip proxy keys from `service.json` when the old
 product left them there, and only after taking a backup. The lane itself, the
 launcher and the installer never write that file or `opencode.json`.
+
+## 21. Architecture revision: the lane lives in the plugin
+
+This section is additive. Where it disagrees with sections 1 to 15, this section
+wins and the earlier text is history.
+
+The first design put the lane in a separate Go child process. That was wrong for
+this product. The requirement is an OpenCode plugin: one feature inside OpenCode,
+not a second application beside it. The corrected shape is:
+
+- **One extra binary, the launcher.** `cooly.exe` does bootstrap and supervision
+  only: single-instance mutex, journal, WARP connect at start and disconnect at
+  exit, the control token, the proxy environment for OpenCode, and the job
+  object that ties OpenCode's processes together. It listens on nothing, serves
+  nothing, and owns no lane.
+- **The lane is a server plugin.** OpenCode loads plugins into its
+  `opencode-cli.exe` service process, which is a full Bun runtime with `node:net`
+  available and is the same process that performs provider requests. That plugin
+  binds `127.0.0.1:41987`, runs the CONNECT relay, owns the control API on
+  `41988`, calls `warp-cli`, runs the probe loop, rotation and repair, and writes
+  `state.json` and `lane.log`.
+- **The UI is a GUI plugin.** OpenCode's GUI plugin API exposes `Panel`,
+  `ComposerPill`, `TitlebarItem`, `Command`, `MenuItem` and `Ipc`. The panel and
+  the pill are plugin components inside the app; there is no separate window, no
+  tray icon and no browser tab in the normal path.
+- **Fail-open is now provable.** Because the plugin shares the process that makes
+  provider requests, it can delete its own proxy environment variables when it
+  cannot bind. A live environment aimed at a closed port therefore cannot
+  survive a failed start. That was the one guarantee the separate child could
+  only approximate.
+- **No shutdown endpoint.** Nothing needs shutting down: the lane ends when its
+  host process ends, and the launcher's verified disconnect is what makes that
+  safe. `restart_child` becomes `restart_lane`, which rebinds in place.
+
+Everything else survives unchanged: escalation A only, auto-resume on, the
+rotation priority manual > wall > timer, C4 measured at phase 5, C5 readback
+instead of exit codes, C9 no automatic disconnect outside a journaled rotation or
+session end, C10 the 20 s reaper, C11 no daemon kill at exit, C12 and C13 as
+written, C14 the panel as the full control surface, and every rule in
+`reset.ps1`.
+
+`docs/PROTOCOL.md` is the authoritative wire and process contract for this
+shape. It is rewritten, not appended to, because the actor that served the API
+changed.
+
+Evidence for the three claims above, from this machine and this build
+(OpenCode Desktop 2.4.3):
+
+- plugin loading happens in `opencode-cli.exe` with no sandbox, and
+  `Bun.serve`/`node:net`/`Bun.spawn` are present in that binary;
+- the CLI spawns with `env: {...process.env}` so the launcher's proxy variables
+  reach the service, and `@opencode/plugin/gui` really exports `Panel`,
+  `usePanel`, `ComposerPill`, `TitlebarItem` and `Ipc`;
+- the Electron renderer and the updater read the Windows system proxy, not
+  these variables, so the lane changes neither.
