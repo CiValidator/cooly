@@ -1,26 +1,20 @@
 {
-  "name": "open-unltd",
+  "name": "cooly",
   "version": "0.1.0",
-  "description": "OpenCode Desktop plugin — WARP lane, fail-open snoopdog, settings tab. No daemon, no Python.",
   "private": true,
-  "main": "dist/index.cjs",
-  "module": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "description": "OpenCode GUI plugin for the cooly WARP lane. One bundle exports the renderer panel setup and the Electron main helpers.",
+  "main": "./dist/gui.cjs",
+  "exports": {
+    "./gui-experimental": "./dist/gui.cjs"
+  },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "test": "node:test",
-    "lint": "tsc --noEmit"
+    "build": "node build.mjs",
+    "lint": "tsc --noEmit",
+    "test": "node --test"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "typescript": "^5.6.0",
-    "vite": "^5.4.0"
-  },
-  "opencode": {
-    "plugin": {
-      "entry": "dist/index.cjs",
-      "main": "dist/index.cjs"
-    }
+    "esbuild": "^0.21.5",
+    "typescript": "^5.9.3"
   }
 }
