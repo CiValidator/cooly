@@ -131,6 +131,17 @@ The embedded browser panes inside the desktop app set their own per-tab
 the updater read the Windows system proxy, not these variables, so the lane
 changes neither.
 
+The lane listener has no authentication of its own. It is bound to `127.0.0.1`,
+so only the current machine can reach it, and any local process that finds the
+port can use it as a CONNECT relay to any host. That is a deliberate limit of a
+loopback lane: `strict` is what makes a refusal possible, and pinning egress
+would not change which socket the kernel uses. The control listener on `41988`
+is the only part that carries a token.
+
+A probe or a host response with a 2xx status is never classified as a wall,
+because a successful provider body can quote those words. The host log is the
+detector for a wall that arrives inside a successful stream.
+
 ## 4. Common conventions
 
 - All timestamps are UTC, RFC 3339 with milliseconds and a literal `Z`, for

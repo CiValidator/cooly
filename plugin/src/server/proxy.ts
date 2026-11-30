@@ -276,10 +276,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       const elapsed = Date.now() - started
       warn(`upstream ${authority} route=${route} ms=${elapsed} ${oneLine(describe(reason))}`)
       report(502)
-      if (isConnect) {
-        conclude()
-        return
-      }
+      // The client has not been told the tunnel exists yet, so a plain 502 is a
+      // valid answer for CONNECT too; a silent reset is not.
       if (!sawData) {
         respond(client, 502, UPSTREAM_BODY)
         settle()
@@ -432,7 +430,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         if (handedOver) return
         buffer = Buffer.concat([buffer, chunk])
         const end = buffer.indexOf('\r\n\r\n')
-        if (end < 0) {
+        const complete = end >= 0 && end + 4 <= HEADER_LIMIT
+        if (!complete) {
           if (buffer.length > HEADER_LIMIT) {
             handedOver = true
             socket.removeListener('data', onData)
