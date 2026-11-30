@@ -9,25 +9,35 @@ before any code does.
 
 ## What this product can change
 
-Only five things, and only three of them are on disk:
+Only these things, and nothing outside them:
 
-1. Two loopback listeners while OpenCode runs: `127.0.0.1:41987` (proxy) and
-   `127.0.0.1:41988` (control). They exist only while the child runs.
-2. Proxy environment variables in the launcher's process tree. They are never
-   written to a file, the registry, or a profile, so they die with that tree.
+1. Two loopback listeners while OpenCode runs with the lane loaded:
+   `127.0.0.1:41987` (proxy) and `127.0.0.1:41988` (control). They are bound by
+   the OpenCode plugin inside `opencode-cli.exe`, and exist only while that
+   process runs.
+2. Proxy environment variables in the process tree the launcher starts. They are
+   never written to a file, the registry, or a profile, so they die with that
+   tree. The plugin deletes them when it unloads, so a lane that cannot bind
+   cannot leave a live environment aimed at a closed port.
 3. WARP connect at launch and disconnect at session end, both journaled, and a
    journaled rotation in between that changes the machine-wide egress `/64` for
    a moment. The state before the first change is recorded in `journal.json`.
-4. A second `cooly.exe` in reaper mode, idle during the session. If the
-   launcher dies without a clean exit, it disconnects WARP and finalises the
-   journal within 20 s, then exits.
-5. One folder: `%LOCALAPPDATA%\cooly\`, which holds `changes.md` — an
-   append-only log of every change, with the before value, the after value and
-   the exact location — plus an optional shortcut if that option was chosen.
+4. A second `cooly.exe` in reaper mode, `--reaper <pid>`, idle during the
+   session. If the launcher dies without a clean exit, it disconnects WARP and
+   finalises the journal within 20 s, then exits.
+5. One installed plugin folder:
+   `%USERPROFILE%\.config\opencode\plugin\cooly\`, or `plugins\cooly\` if that
+   is the name the loader used. It holds the lane and the panel, and it does
+   nothing unless the launcher has started a session.
+6. One data folder: `%LOCALAPPDATA%\cooly\`. It holds the control token,
+   `journal.json`, `changes.md` — an append-only log of every change, with the
+   before value, the after value and the exact location — `logs\`
+   (`launcher.log`, `lane.log` and their rotations), plus an optional shortcut
+   if that option was chosen.
 
 Nothing else. No firewall rule, no registry key, no PATH entry, no service, no
 scheduled task, no driver, no `hosts` edit, no system proxy, and no write to
-`opencode.json` or `service.json` by the lane, the launcher or the installer.
+`opencode.json` or `service.json` by the plugin, the launcher or the installer.
 `reset.ps1` has one narrow exception: it may remove the old product's proxy keys
 from `service.json`, after a backup, because that state is the old lockout.
 
@@ -49,50 +59,57 @@ Add `-DryRun` to see every action without changing anything:
 .\reset.ps1 -DryRun
 ```
 
-The script never needs elevation for the default path. It exits `0` when the
-machine is clean and `1` when something still needs attention, listing exactly
-what.
+The script never needs elevation for the default path. It never stops OpenCode
+itself, so close OpenCode first; the lane lives inside its plugin. It exits `0`
+when the machine is clean and `1` when something still needs attention, listing
+exactly what.
 
 ## What the script does, in order
 
-1. Stops any process whose name starts with `cooly` (with `-Force`, also
-   leftover `OpencodeUnlimited-*` processes).
-2. Reads `journal.json`. If it lists an OpenCode background daemon that was
+1. Stops any process whose name starts with `cooly`: launcher mode first, then
+   reaper mode (`--reaper <pid>`), each with the same `Wait-Process` check and a
+   warning if it will not die. With `-Force`, also leftover
+   `OpencodeUnlimited-*` processes.
+2. Removes the installed plugin,
+   `%USERPROFILE%\.config\opencode\plugin\cooly\` or `plugins\cooly\` if that is
+   the one present, and nothing else in `.config\opencode`.
+3. Reads `journal.json`. If it lists an OpenCode background daemon that was
    spawned during a lane session, stops it after checking that the PID, image
    and start time still match, so it cannot keep a proxy setting that no longer
    works. A daemon that existed before the session is never listed and never
    touched. If OpenCode itself is running, this step is skipped and reported:
    close the app first.
-3. Reads `journal.json` again to decide about WARP. It disconnects only when the
+4. Reads `journal.json` again to decide about WARP. It disconnects only when the
    last session did **not** end cleanly, or recorded that it left the tunnel on.
    An unreadable journal counts as "did not end cleanly", because a lane ran and
    its record is damaged. A session that ended cleanly and a tunnel you
    reconnected by hand afterwards are both left alone. With no journal at all,
    WARP is never touched.
-4. Compares `opencode.json` and `service.json` with the hashes stored in
+5. Compares `opencode.json` and `service.json` with the hashes stored in
    `baseline\`. It reports a difference and never restores `opencode.json`.
-5. Repairs the one legacy damage the old product could do: if `service.json`
+6. Repairs the one legacy damage the old product could do: if `service.json`
    holds `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` in either case,
    including the old shape that nests them under `env` and repeats the names in
    both cases, it copies the file to `service.json.bak-<timestamp>` and removes
-   only those keys. The rest, including `password`, is preserved. The lane never
-   writes that file; the reset is allowed to clean it because that was the old
-   lockout.
-6. Removes the product shortcut if one exists and points at `cooly.exe`.
-7. Deletes `%LOCALAPPDATA%\cooly\` (with `-KeepLogs`, keeps `lane*.log`,
+   only those keys. The rest, including `password`, is preserved. The plugin
+   never writes that file; the reset is allowed to clean it because that was the
+   old lockout.
+7. Removes the product shortcut if one exists and points at `cooly.exe`.
+8. Deletes `%LOCALAPPDATA%\cooly\` (with `-KeepLogs`, keeps `logs\`,
    `changes.md` and `journal.json` in place). Before deleting, it copies
    `changes.md` to
    `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the record of
    what happened survives the reset, and appends one `actor: reset` entry to
    that copy describing the batch.
-8. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
-9. Removes stale user-PATH entries pointing into either folder.
-10. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
+9. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
+10. Removes stale user-PATH entries pointing into either folder.
+11. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
     in an elevated shell.
-11. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
+12. Reports `OpencodeUnlimited-*` scheduled tasks. Unregisters them only with
     `-RemoveLegacyTasks` in an elevated shell.
-12. Verifies that ports `41987`/`41988` are free, no `cooly` process
-    remains, and prints the final WARP status.
+13. Verifies that ports `41987`/`41988` are free — the lane listener lives in the
+    OpenCode plugin, so a still-open port means OpenCode is still running —
+    that no `cooly` process remains, and prints the final WARP status.
 
 Safe to run twice. Every step tolerates "already gone". A second copy started while
 one is still running exits `3` and touches nothing.
@@ -110,18 +127,22 @@ Run these in a normal PowerShell window, in this order.
 taskkill /IM cooly.exe /F
 ```
 
-Then check WARP. If it says `Connected` and a lane session just ran, turn the
-tunnel off; otherwise leave it alone.
+That stops both modes at once, the launcher and the reaper. Then check WARP. If
+it says `Connected` and a lane session just ran, turn the tunnel off; otherwise
+leave it alone.
 
 ```powershell
 warp-cli status
 warp-cli disconnect
 ```
 
-Then remove the files and the stale PATH entry. Keep the change log first: it is
-the record of what went wrong, and it is the one thing worth keeping.
+Then remove the installed plugin, the files and the stale PATH entry. Keep the
+change log first: it is the record of what went wrong, and it is the one thing
+worth keeping.
 
 ```powershell
+Remove-Item "$env:USERPROFILE\.config\opencode\plugin\cooly" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:USERPROFILE\.config\opencode\plugins\cooly" -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$env:LOCALAPPDATA\cooly-history" -Force | Out-Null
 Copy-Item "$env:LOCALAPPDATA\cooly\changes.md" "$env:LOCALAPPDATA\cooly-history\changes-manual.md" -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\cooly" -Recurse -Force -ErrorAction SilentlyContinue
@@ -195,17 +216,18 @@ the old product's lockout. `reset.ps1` removes only those keys and keeps the
 rest, after a `service.json.bak-<timestamp>` backup. Do not delete the file.
 
 **After a crash or power loss.**
-Nothing persists except the folder. Run the fast path. If WARP was left connected,
-the journal tells the script to disconnect it; without a journal, check
+Nothing persists except the two folders. Run the fast path. If WARP was left
+connected, the journal tells the script to disconnect it; without a journal, check
 `warp-cli status` yourself.
 
 **You want to verify the reset worked.**
-All four should hold:
+All five should hold:
 
 ```powershell
 Get-Process cooly* -ErrorAction SilentlyContinue        # nothing
 Get-NetTCPConnection -LocalPort 41987,41988 -State Listen  # nothing
 Test-Path "$env:LOCALAPPDATA\cooly"                    # False
+Test-Path "$env:USERPROFILE\.config\opencode\plugin\cooly"  # False
 warp-cli status                                            # Disconnected after a lane session
 ```
 
@@ -213,22 +235,24 @@ warp-cli status                                            # Disconnected after 
 
 - OpenCode's data: `%APPDATA%\ai.opencode.desktop\`, including `drafts.sqlite`,
   settings and window state.
-- OpenCode's background service, `opencode-cli.exe` and `opencode-pty.exe`, if it
-  was already running before the session. It is not the lane and it is not
-  stopped by the reset.
+- OpenCode's background service, `opencode-cli.exe` and `opencode-pty.exe`,
+  except for a daemon the journal names with a matching PID, image and start
+  time. The lane runs inside that service, so the reset never stops it
+  wholesale and never stops the app itself.
 - `opencode.json`, always. `service.json` is only ever cleaned of the old
   product's proxy keys, after a backup; nothing else in it is changed.
 - `%LOCALAPPDATA%\Cooly-dev\`, the developer folder with the throwaway
   account note. It is outside the product and the reset leaves it alone.
 - WARP's registration, mode, scope and service state. The reset can call
-  `connect`; it never starts or stops the service.
+  `disconnect`; it never starts or stops the service.
 - DNS servers, `hosts`, routes, adapter settings, other VPN profiles, and
   Windows' own proxy settings.
 - Any other application's configuration.
 
 ## No reboot required
 
-The reset kills the processes, closes the ports, restores WARP if it was left
-down, and deletes one folder. A reboot changes nothing that the reset has not
-already changed. If you want a clean environment anyway, signing out and back in
-is enough; a full Windows restore is not.
+The reset kills the processes, closes the ports, disconnects WARP if a session
+left it connected, and deletes the data folder and the installed plugin folder.
+A reboot changes nothing that the reset has not already changed. If you want a
+clean environment anyway, signing out and back in is enough; a full Windows
+restore is not.

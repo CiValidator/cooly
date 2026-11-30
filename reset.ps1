@@ -8,8 +8,8 @@
 
     -DryRun                 print every action, change nothing
     -Force                  also stop leftover OpencodeUnlimited-* processes
-    -KeepLogs               keep lane.log and its 24 rotations, changes.md and
-                            journal.json when the product folder is removed
+    -KeepLogs               keep logs\, changes.md and journal.json when the
+                            product folder is removed
     -RemoveLegacyFirewall   delete OUC_* firewall rules (needs elevation)
     -RemoveLegacyTasks      unregister OpencodeUnlimited-* tasks (needs elevation)
 
@@ -140,6 +140,24 @@ function Test-OpenCodeRunning {
     return @(Get-Process -Name 'OpenCode' -ErrorAction SilentlyContinue).Count -gt 0
 }
 
+# The launcher and the reaper are the same image, so the mode comes from the
+# command line. A process whose command line cannot be read counts as a launcher.
+function Test-ReaperProcess([int]$processId) {
+    $info = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId) -OperationTimeoutSec 5 -ErrorAction SilentlyContinue
+    if (-not $info) { return $false }
+    return ([string]$info.CommandLine -match '--reaper')
+}
+
+function Stop-OurProcess([object]$proc, [string]$kind) {
+    try {
+        Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+        Wait-Process -Id $proc.Id -Timeout 5 -ErrorAction SilentlyContinue
+        Write-Ok ('stopped ' + $kind + ' (' + $proc.Id + ')')
+    } catch {
+        Write-Warn ('could not stop ' + $kind + ' (' + $proc.Id + ')')
+    }
+}
+
 $proxyKeyNames = @(
     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'
@@ -163,18 +181,48 @@ $ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessN
 if ($ours.Count -eq 0) {
     Write-Skip 'no cooly process is running'
 } else {
-     Invoke-Step ('stop ' + $ours.Count + ' cooly process(es)') {
-        foreach ($proc in $ours) {
-            try {
-                Stop-Process -Id $proc.Id -Force -ErrorAction Stop
-                Wait-Process -Id $proc.Id -Timeout 5 -ErrorAction SilentlyContinue
-                Write-Ok ('stopped ' + $proc.ProcessName + ' (' + $proc.Id + ')')
-            } catch {
-                Write-Warn ('could not stop ' + $proc.ProcessName + ' (' + $proc.Id + ')')
-            }
+    # The launcher goes first; its reaper is a separate process that waits on the
+    # launcher handle, so it is only stopped once the launcher is gone.
+    $launchers = @()
+    $reapers = @()
+    foreach ($proc in $ours) {
+        if (Test-ReaperProcess $proc.Id) { $reapers += $proc } else { $launchers += $proc }
+    }
+    if ($launchers.Count -eq 0) {
+        Write-Skip 'no cooly launcher is running'
+    } else {
+        Invoke-Step ('stop ' + $launchers.Count + ' cooly launcher process(es)') {
+            foreach ($proc in $launchers) { Stop-OurProcess $proc 'launcher' }
+        }
+    }
+    if ($reapers.Count -eq 0) {
+        Write-Skip 'no cooly reaper is running'
+    } else {
+        Invoke-Step ('stop ' + $reapers.Count + ' cooly reaper process(es)') {
+            foreach ($proc in $reapers) { Stop-OurProcess $proc 'reaper' }
         }
     }
 }
+
+Write-Section 'installed plugin'
+$pluginDirs = @(
+    (Join-Path $config 'plugin\cooly'),
+    (Join-Path $config 'plugins\cooly')
+)
+$pluginFound = $false
+foreach ($pluginDir in $pluginDirs) {
+    if (-not (Test-Path $pluginDir)) { continue }
+    $pluginFound = $true
+    Invoke-Step ('remove installed plugin ' + $pluginDir) {
+        try {
+            Remove-Item $pluginDir -Recurse -Force -ErrorAction Stop
+            Write-Ok ('removed ' + $pluginDir)
+        } catch {
+            Write-Warn ('could not remove ' + $pluginDir + ': ' + $_.Exception.Message)
+        }
+    }
+}
+if (-not $pluginFound) { Write-Skip 'installed plugin already absent' }
 
 $legacyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'OpencodeUnlimited*' })
 if ($legacyProcs.Count -gt 0) {
@@ -443,9 +491,9 @@ if (Test-Path $root) {
         Invoke-Step ('remove product folder except logs and records: ' + $root) {
             try {
                 Get-ChildItem $root -Force | Where-Object {
-                    -not ($_.Name -like 'lane*.log' -or $_.Name -in @('changes.md', 'journal.json'))
+                    -not ($_.Name -in @('logs', 'changes.md', 'journal.json'))
                 } | Remove-Item -Recurse -Force -ErrorAction Stop
-                Write-Ok ('kept lane logs, changes.md and journal.json in ' + $root)
+                Write-Ok ('kept logs, changes.md and journal.json in ' + $root)
             } catch {
                 Write-Warn ('could not fully remove ' + $root)
             }
@@ -560,8 +608,8 @@ foreach ($port in 41987, 41988) {
         if ($conn) { $listening += $port }
     } catch { }
 }
-if ($listening.Count -eq 0) { Write-Ok 'ports 41987 and 41988 are free' }
-else { Write-Warn ('still listening: ' + ($listening -join ', ')) }
+if ($listening.Count -eq 0) { Write-Ok 'ports 41987 and 41988 are free (the lane listener lives in the OpenCode plugin)' }
+else { Write-Warn ('still listening: ' + ($listening -join ', ') + '; the lane listener lives in the OpenCode plugin, so OpenCode is still running') }
 
 $remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
 if ($remaining.Count -eq 0) { Write-Ok 'no cooly process remains' }
