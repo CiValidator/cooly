@@ -1035,5 +1035,15 @@ locally and gitignored; nothing in the build reads them. The live `plugin/` is
 not under `ref/`, because it is the product rather than evidence. Every rule
 taken from those trees is already in the code and in the sections above.
 
+### Shipped limits
+
+The parallel audits closed every failure path that could leave a live proxy
+environment, lose WARP state, or corrupt the record. What remains is deliberate
+and stated in `docs/PROTOCOL.md`: the proxy is a loopback-only relay with no
+token of its own, a custom provider host is unknown until `opencode.json` can be
+read, a wall inside a 2xx body is detected from the host log, the guard's pause
+and blacklist are per-process, and the lane mutex is per Windows session. None
+of these can make provider access depend on the lane.
+
 **NEVER RUN OR TEST UNLESS EXPLICITLY SAID.**
 

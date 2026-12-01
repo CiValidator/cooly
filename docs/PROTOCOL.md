@@ -138,6 +138,11 @@ loopback lane: `strict` is what makes a refusal possible, and pinning egress
 would not change which socket the kernel uses. The control listener on `41988`
 is the only part that carries a token.
 
+If `opencode.json` cannot be read, only the built-in provider hosts are bypassed.
+A provider defined solely in that file would then be routed through the lane,
+which is the one case where a custom host can enter the proxy. Health reports it
+as `config_unreadable`, and the panel offers `refresh_config`.
+
 A probe or a host response with a 2xx status is never classified as a wall,
 because a successful provider body can quote those words. The host log is the
 detector for a wall that arrives inside a successful stream.
@@ -237,6 +242,8 @@ Field meaning:
   `rotation.result` is `fresh`, `reused`, `down`, `unreachable` or `null`.
   `cooldown_until` is set for 180 s after a failed rotation.
 - `wall_pause_until` is the 00:00 UTC boundary the guard is paused to, or `null`.
+- The guard's pause and blacklist are per-process. A restart clears them, and
+  `state.json` keeps the last written values for the panel only.
 - `rotation_count` is how many rotations reached `fresh` since this process
   started. `tunnels` is the number of upstream sockets currently open through
   `41987`, whichever route label they carry, because in `tun` mode every one of
@@ -752,8 +759,13 @@ single append. At 1 MB the file is renamed to `changes-<UTC>.md` and a fresh one
 starts; rotations are never deleted by the product.
 
 `reset.ps1` copies the live file and every `changes-*.md` rotation to
-`%LOCALAPPDATA%\cooly-history\` before deleting the product folder, and
-`-KeepLogs` keeps them in place instead. The reset appends one `actor: reset`
-entry, `phase: end`, to that preserved copy: the same one-line JSON shape with
-the ten fields in order, so a reader never meets a different format. Nothing
-deletes `cooly-history`; it is the surviving record.
+`%LOCALAPPDATA%\cooly-history\` before deleting the product folder, taking the
+same `changes.lock` first, and `-KeepLogs` keeps them in place instead. The reset
+appends one `actor: reset` entry, `phase: end`, to that preserved copy: the same
+one-line JSON shape with the ten fields in order, so a reader never meets a
+different format. Nothing deletes `cooly-history`; it is the surviving record.
+
+The reset refuses to run while `opencode-cli`, `opencode-pty` or `OpenCode` is
+running, unless `-Force` is passed, because the lane and the journal belong to
+those processes. `-DryRun` changes nothing and uses the same exit codes: `0` for
+a clean preview, `1` when it found something that needs attention.

@@ -101,8 +101,8 @@ export function providerHosts(configPath: string): string[] {
   for (const provider of Object.values(root.providers)) {
     if (!isRecord(provider)) continue
     const values: unknown[] = []
-    if (isRecord(provider.settings)) values.push(provider.settings.baseURL)
-    if (isRecord(provider.options)) values.push(provider.options.baseURL)
+    if (isRecord(provider.settings)) values.push(provider.settings.baseURL, provider.settings.baseUrl)
+    if (isRecord(provider.options)) values.push(provider.options.baseURL, provider.options.baseUrl)
     for (const value of values) {
       if (typeof value !== 'string') continue
       const host = normaliseHost(value)

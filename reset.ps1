@@ -7,7 +7,8 @@
     leftovers of the removed Python product, not of this one.
 
     -DryRun                 print every action, change nothing
-    -Force                  also stop leftover OpencodeUnlimited-* processes
+    -Force                  run even when OpenCode is still open, and stop
+                            leftover OpencodeUnlimited-* processes
     -KeepLogs               keep logs\, changes.md and journal.json when the
                             product folder is removed
     -RemoveLegacyFirewall   delete OUC_* firewall rules (needs elevation)
@@ -139,8 +140,14 @@ function Compare-Baseline([string]$name, [string]$livePath) {
     $saved = Join-Path (Join-Path $root 'baseline') ($name + '.sha256')
     if (-not (Test-Path $saved)) { Write-Skip ('no baseline hash for ' + $name); return }
     if (-not (Test-Path $livePath)) { Write-Note ($name + ' is absent at ' + $livePath + '; nothing to compare'); return }
-    $want = (Get-Content $saved -Raw).Trim().ToLower()
-    $have = (Get-FileHash -Path $livePath -Algorithm SHA256).Hash.ToLower()
+    # A locked or half-written file is one warning, never an abort mid-run.
+    try {
+        $want = (Get-Content -LiteralPath $saved -Raw -ErrorAction Stop).Trim().ToLower()
+        $have = (Get-FileHash -LiteralPath $livePath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+    } catch {
+        Write-Warn ('could not compare ' + $name + ' with its baseline: ' + $_.Exception.Message)
+        return
+    }
     if ($want -eq $have) { Write-Ok ($name + ' is unchanged since install') }
     else { Write-Note ($name + ' changed since install; this product never writes it, so it is reported and left alone') }
 }
@@ -191,6 +198,27 @@ if (Test-Path $root)   { Write-Ok 'product folder present' }   else { Write-Skip
 if (Test-Path $legacy) { Write-Ok 'legacy folder present' }    else { Write-Skip 'legacy folder absent' }
 $warp = Get-WarpCli
 if ($warp) { Write-Ok ('warp-cli: ' + $warp) } else { Write-Skip 'warp-cli not found' }
+
+# A running OpenCode holds the lane and can rewrite the journal the later steps
+# read, so this is checked before anything is changed.
+Write-Section 'OpenCode'
+$openCodeImages = @('opencode-cli', 'opencode-pty', 'opencode')
+$runningOpenCode = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $openCodeImages -contains $_.ProcessName.ToLower() })
+if ($runningOpenCode.Count -eq 0) {
+    Write-Skip 'no OpenCode process is running'
+} else {
+    $openCodeNames = @($runningOpenCode | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+    Write-Host ('   running: ' + ($openCodeNames -join ', '))
+    if ($Force) {
+        Write-Note 'continuing because -Force was passed'
+    } elseif ($DryRun) {
+        # A dry run changes nothing, so it reports the block rather than taking it.
+        Write-Note 'a real run would stop here with exit 1 unless -Force is passed'
+    } else {
+        Write-Host '   OpenCode must be closed, or -Force passed, before the reset runs.'
+        exit 1
+    }
+}
 
 Write-Section 'stop our processes'
 $ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
@@ -469,8 +497,29 @@ $changesFiles = @(Get-ChildItem -LiteralPath $root -Filter 'changes*.md' -File -
 if ($changesFiles.Count -gt 0) {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     Invoke-Step ('preserve ' + $changesFiles.Count + ' change log file(s) in ' + $history) {
+        $lockPath = Join-Path $root 'changes.lock'
+        $held = $false
         try {
             if (-not (Test-Path $history)) { New-Item -ItemType Directory -Path $history -Force | Out-Null }
+            # The launcher and the plugin append under this same lock, so a copy
+            # taken without it can catch a half-written line.
+            $deadline = (Get-Date).AddSeconds(2)
+            while (-not $held) {
+                try {
+                    $handle = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    $handle.Close()
+                    $held = $true
+                } catch {
+                    if ((Test-Path -LiteralPath $lockPath -PathType Leaf) -and
+                        (((Get-Date) - (Get-Item -LiteralPath $lockPath).LastWriteTime).TotalSeconds -gt 10)) {
+                        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                        continue
+                    }
+                    if ((Get-Date) -gt $deadline) { break }
+                    Start-Sleep -Milliseconds 25
+                }
+            }
+            if (-not $held) { Write-Warn 'changes lock not taken; copying the change logs unlocked' }
             foreach ($file in $changesFiles) {
                 $changesCopy = Join-Path $history ('changes-' + $stamp + '-' + $file.Name)
                 Copy-Item $file.FullName $changesCopy -Force -ErrorAction Stop
@@ -480,6 +529,8 @@ if ($changesFiles.Count -gt 0) {
             if (-not $script:preserved) { $script:preserved = $history }
         } catch {
             Write-Warn ('could not preserve the change logs: ' + $_.Exception.Message)
+        } finally {
+            if ($held) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
         }
     }
 } else {
@@ -683,8 +734,13 @@ if ($script:preserved) {
 
 Write-Section 'result'
 if ($DryRun) {
-    Write-Host '   Dry run complete. Nothing was changed.'
-    exit 0
+    if ($script:problems.Count -eq 0) {
+        Write-Host '   Dry run complete. Nothing was changed.'
+        exit 0
+    }
+    foreach ($problem in $script:problems) { Write-Host ('   ! ' + $problem) }
+    Write-Host '   Dry run found the items above. Nothing was changed.'
+    exit 1
 }
 if ($script:problems.Count -eq 0) {
     Write-Host '   Reset complete. Stock OpenCode plus stock WARP.'

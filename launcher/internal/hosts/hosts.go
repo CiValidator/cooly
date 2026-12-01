@@ -54,11 +54,8 @@ func Load(configPath string) (List, error) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			loadErr = fmt.Errorf("parse %s: %w", configPath, err)
 		} else {
-			for _, key := range []string{"providers", "provider"} {
-				block, ok := doc[key].(map[string]any)
-				if !ok {
-					continue
-				}
+			block, ok := doc["providers"].(map[string]any)
+			if ok {
 				for _, value := range block {
 					fields, ok := value.(map[string]any)
 					if !ok {

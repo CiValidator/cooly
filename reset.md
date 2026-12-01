@@ -61,9 +61,14 @@ Add `-DryRun` to see every action without changing anything:
 
 The script never needs elevation for the default path. Close OpenCode first: the
 launcher keeps OpenCode inside a kill-on-close job object, so stopping the
-launcher ends OpenCode as well. The lane itself lives in OpenCode's plugin, so a
-reset cannot leave a half-loaded lane behind. It exits `0` when the machine is
-clean and `1` when something still needs attention, listing exactly what.
+launcher ends OpenCode as well. If `opencode-cli`, `opencode-pty` or `OpenCode`
+is still running and `-Force` is not passed, a real run prints those names and
+exits `1` without touching anything; `-Force` lets it run anyway. A dry run only
+reports them, because it changes nothing. The lane itself lives in OpenCode's
+plugin, so a reset cannot leave a half-loaded lane behind. It exits `0` when the
+machine is clean and `1` when something still needs attention, listing exactly
+what. `-DryRun` uses the same exit codes for problems, so a dry run that finds
+one also exits `1`.
 
 ## What the script does, in order
 
@@ -71,10 +76,10 @@ clean and `1` when something still needs attention, listing exactly what.
    reaper mode (`--reaper <pid>`), each with the same `Wait-Process` check and a
    warning if it will not die. If OpenCode is still running, it says so first:
    the launcher holds the app in a kill-on-close job, so this step ends it too.
-   With `-Force`, also leftover `OpencodeUnlimited-*` processes.
 2. Removes the installed plugin,
    `%USERPROFILE%\.config\opencode\plugin\cooly\` or `plugins\cooly\` if that is
-   the one present, and nothing else in `.config\opencode`.
+   the one present, and nothing else in `.config\opencode`. With `-Force`, also
+   leftover `OpencodeUnlimited-*` processes.
 3. Reads `journal.json`. If it lists an OpenCode background daemon that was
    spawned during a lane session, stops it after checking that the PID, image
    and start time still match, so it cannot keep a proxy setting that no longer

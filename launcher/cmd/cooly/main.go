@@ -77,7 +77,11 @@ func runLauncher(level, openCodePath string, noLaunch bool) int {
 	defer release()
 	if already {
 		pid := waitPID(time.Second)
-		fmt.Printf("lane already running, pid %d\n", pid)
+		if pid == 0 {
+			fmt.Println("lane already running")
+		} else {
+			fmt.Printf("lane already running, pid %d\n", pid)
+		}
 		return exitRunning
 	}
 
@@ -477,6 +481,7 @@ func runReaper(launcherPID int, level string) int {
 	}
 	defer release()
 	if already {
+		fmt.Fprintln(os.Stderr, "cooly: reaper already running")
 		return exitOK
 	}
 	if err := config.EnsureDir(); err != nil {

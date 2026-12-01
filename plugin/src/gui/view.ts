@@ -63,6 +63,7 @@ let busy = false
 const mounted = new Map<() => void, HTMLElement>()
 let timer: ReturnType<typeof setInterval> | null = null
 let polling = false
+let lastPollAt = 0
 
 function parse<T>(text: string): T | null {
   try {
@@ -81,6 +82,7 @@ function warpLabel(status: string | undefined): string {
 }
 
 async function poll(use: UseCooly): Promise<void> {
+  lastPollAt = Date.now()
   if (polling) return
   const live = use()
   if (live.status !== 'active' || !live.value) {
@@ -219,6 +221,8 @@ export function mountPanel(use: UseCooly): HTMLElement {
     issues.textContent = ''
     toggles.textContent = ''
     const live = use()
+    const off = live.status !== 'active' || busy
+    for (const el of actionButtons) el.disabled = off
     const add = (key: string, value: string) => {
       const k = doc.createElement('span')
       k.textContent = key
@@ -310,7 +314,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     messageLine.textContent = busy ? 'working…' : message
   }
 
-  actions.append(
+  const actionButtons = [
     button(doc, 'Rotate', () => void post(use, { action: 'rotate_now' })),
     button(doc, 'Repair', () => void post(use, { action: 'repair_everything' })),
     button(doc, 'Direct', () => void post(use, { action: 'stop_lane' })),
@@ -340,7 +344,8 @@ export function mountPanel(use: UseCooly): HTMLElement {
       message = 'log copied'
       for (const paint of mounted.keys()) paint()
     }),
-  )
+  ]
+  actions.append(...actionButtons)
 
   paint()
   subscribe(paint, use, root)
@@ -414,6 +419,8 @@ export function pillView(use: UseCooly): {
   title?: string
   rows?: Array<{ id: string; label: string; detail?: string; tone?: 'success' | 'warning' | 'danger' }>
 } {
+  // A lone pill has no timer, so it may be the only thing asking for data.
+  if (Date.now() - lastPollAt > REFRESH_MS) refresh(use)
   const live = use()
   if (live.status !== 'active') return { label: 'cooly off', tone: 'warning', title: 'Launch OpenCode through cooly' }
   const state = health.state ?? 'unknown'
