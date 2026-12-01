@@ -63,6 +63,8 @@ let logText = ''
 let message = ''
 let busy = false
 let polling = false
+/** The last poll did not produce a health reply. Values below are then old. */
+let stale = false
 
 interface ViewEntry {
   root: HTMLElement
@@ -142,6 +144,8 @@ async function poll(use: UseProxy): Promise<void> {
   if (live.status !== 'active' || !live.value) {
     health = {}
     warp = {}
+    logText = ''
+    stale = false
     repaint()
     return
   }
@@ -150,12 +154,18 @@ async function poll(use: UseProxy): Promise<void> {
     const [h, w, l] = await Promise.all([live.value.health(), live.value.warp(), live.value.log()])
     const next = parse<HealthView>(h)
     // An error body is valid JSON but not a health reply; keep the last one.
-    if (next !== null && typeof next.state === 'string') health = next
+    if (next !== null && typeof next.state === 'string') {
+      health = next
+      stale = false
+    } else {
+      stale = true
+    }
     warp = parse<WarpView>(w) ?? {}
     logText = parse<{ log?: string }>(l)?.log ?? ''
   } catch {
     // A single failed poll is not "no settings": keep the last known values so
     // the panel never rewrites a saved interval with a default.
+    stale = true
   } finally {
     polling = false
   }
@@ -168,10 +178,29 @@ function refresh(use: UseProxy): void {
 
 async function post(use: UseProxy, body: Record<string, unknown>): Promise<void> {
   // Two clicks inside one poll window must not both run and collapse into one.
-  if (busy) return
+  if (busy) {
+    message = 'wait for the current action'
+    repaint()
+    return
+  }
   const live = use()
-  if (live.status !== 'active' || !live.value) return
+  if (live.status !== 'active' || !live.value) {
+    message = 'the lane is not answering'
+    repaint()
+    return
+  }
   busy = true
+  // Flip the switch at once so a click always has a visible answer; the poll
+  // and the reply reconcile it, and a failure restores the previous value.
+  const previousSettings = health.settings === undefined ? undefined : { ...health.settings }
+  const optimistic = (): void => {
+    if (health.settings === undefined) return
+    if (body.action === 'strict' && typeof body.on === 'boolean') health.settings.strict = body.on
+    if (body.action === 'verbose_logs' && typeof body.on === 'boolean') health.settings.verbose_logs = body.on
+    if (body.action === 'auto_rotate' && typeof body.on === 'boolean') health.settings.auto_rotate = body.on
+    if (body.action === 'auto_rotate' && typeof body.seconds === 'number') health.settings.auto_rotate_seconds = body.seconds
+  }
+  optimistic()
   repaint()
   try {
     const reply = await live.value.control(JSON.stringify(body))
@@ -189,10 +218,26 @@ async function post(use: UseProxy, body: Record<string, unknown>): Promise<void>
       const failed = parsed.failed.length
       message = failed === 0 ? `${done} fix(es) done` : `${done} fixed, ${failed} failed`
     }
+    // The reply names the new values; apply them now so the switch flips even
+    // if the next poll is delayed by an in-flight one.
+    const toggle = parsed as {
+      strict?: { on?: boolean }
+      verbose_logs?: { on?: boolean }
+      auto_rotate?: { on?: boolean; seconds?: number }
+    }
+    const settings = health.settings
+    if (settings !== undefined) {
+      if (toggle.strict?.on !== undefined) settings.strict = toggle.strict.on
+      if (toggle.verbose_logs?.on !== undefined) settings.verbose_logs = toggle.verbose_logs.on
+      if (toggle.auto_rotate?.on !== undefined) settings.auto_rotate = toggle.auto_rotate.on
+      if (toggle.auto_rotate?.seconds !== undefined) settings.auto_rotate_seconds = toggle.auto_rotate.seconds
+    }
   } catch (err) {
+    if (previousSettings !== undefined) health.settings = previousSettings
     message = err instanceof Error ? err.message : 'request failed'
   } finally {
     busy = false
+    repaint()
   }
   await poll(use)
 }
@@ -252,6 +297,10 @@ export function mountPanel(use: UseProxy): HTMLElement {
   const issues = doc.createElement('div')
   issues.style.cssText = 'display: flex; flex-direction: column; gap: 4px;'
   root.append(issues)
+  // Issue rows are rebuilt only when the list changes, so a click cannot land
+  // in the gap between removal and re-attachment.
+  let issueSignature = ''
+  const issueButtons: HTMLButtonElement[] = []
 
   root.append(section(doc, 'Switches'))
   const toggles = doc.createElement('div')
@@ -294,6 +343,14 @@ export function mountPanel(use: UseProxy): HTMLElement {
     row.style.cssText = 'display: flex; gap: 8px; align-items: center; cursor: pointer;'
     const sw = button(doc, 'off', () => {})
     sw.style.minWidth = '46px'
+    // Clicking the pill itself must work even if the host does not bubble from
+    // the label; stop it here so the row handler does not fire twice.
+    sw.addEventListener('click', (event) => {
+      event.stopPropagation()
+      const live = use()
+      if (busy || live.status !== 'active') return
+      press()
+    })
     const labelEl = doc.createElement('span')
     labelEl.textContent = label
     labelEl.style.flex = '1'
@@ -413,6 +470,13 @@ export function mountPanel(use: UseProxy): HTMLElement {
       left = box.x
       top = box.y + box.h + gap
       if (top + height > panelH - margin && box.y - gap - height >= margin) top = box.y - gap - height
+    } else if (rows.contains(el)) {
+      // A label is narrow; placing the hint beside it covers the value column.
+      // Anchor under the whole table instead.
+      const box = boxOf(rows)
+      left = box.x
+      top = box.y + box.h + gap
+      if (top + height > panelH - margin && box.y - gap - height >= margin) top = box.y - gap - height
     } else {
       const box = boxOf(el as HTMLElement)
       if (box.x + box.w + gap + width <= panelW - margin) {
@@ -425,8 +489,9 @@ export function mountPanel(use: UseProxy): HTMLElement {
       }
     }
     const maxLeft = Math.max(margin, panelW - width - margin)
+    const maxTop = Math.max(margin, panelH - height - margin)
     tip.style.left = `${Math.round(Math.min(Math.max(margin, left), maxLeft))}px`
-    tip.style.top = `${Math.round(Math.max(margin, top))}px`
+    tip.style.top = `${Math.round(Math.min(Math.max(margin, top), maxTop))}px`
   }
   const target = (event: Event): Element | null => {
     const node = event.target as Element | null
@@ -440,6 +505,8 @@ export function mountPanel(use: UseProxy): HTMLElement {
   root.addEventListener('mouseout', (event) => {
     if (!target(event)) hideTip()
   })
+  // Leaving the panel never fires a matching mouseout, so hide here too.
+  root.addEventListener('mouseleave', hideTip)
   root.addEventListener('focusin', (event) => {
     const el = target(event)
     if (el) showTip(el)
@@ -467,12 +534,11 @@ export function mountPanel(use: UseProxy): HTMLElement {
   }
 
   const paint = () => {
-    hideTip()
     rows.textContent = ''
-    issues.textContent = ''
     const live = use()
     const off = live.status !== 'active' || busy
     for (const el of actionButtons) el.disabled = off
+    for (const el of issueButtons) el.disabled = off
     for (const sw of switches) sw.button.disabled = off
     timedApply.disabled = off
     const add = (key: string, value: string, help: string) => {
@@ -501,7 +567,11 @@ export function mountPanel(use: UseProxy): HTMLElement {
     const failing = (health.failures ?? 0) >= 3
     const direct = state === 'bypass' || health.mode === 'bypass'
     laneSwitch.textContent = direct ? 'Turn on' : 'Turn off'
-    paintBadge(failing ? 'failing' : direct ? 'direct' : state, failing ? 'bad' : direct ? 'warn' : 'ok')
+    if (stale) {
+      paintBadge('off', 'off')
+    } else {
+      paintBadge(failing ? 'failing' : direct ? 'direct' : state, failing ? 'bad' : direct ? 'warn' : 'ok')
+    }
 
     add(
       'state',
@@ -566,32 +636,39 @@ export function mountPanel(use: UseProxy): HTMLElement {
       'The id of the launcher session that started this lane. none means the lane was started without the launcher.',
     )
 
-    for (const issue of health.issues ?? []) {
-      const row = doc.createElement('div')
-      row.style.cssText = 'display: flex; gap: 8px; align-items: baseline;'
-      const text = doc.createElement('span')
-      text.textContent = issue.title ?? issue.id ?? 'issue'
-      text.style.opacity = issue.level === 'info' ? '0.7' : '0.95'
-      row.append(text)
-      if (issue.fix) {
-        const fix = issue.fix
-        row.append(
-          explain(
+    const list = health.issues ?? []
+    const signature = list.map((issue) => `${issue.id ?? ''}|${issue.fix ?? ''}|${issue.title ?? ''}`).join('~')
+    if (signature !== issueSignature) {
+      issueSignature = signature
+      issues.textContent = ''
+      issueButtons.length = 0
+      for (const issue of list) {
+        const row = doc.createElement('div')
+        row.style.cssText = 'display: flex; gap: 8px; align-items: baseline;'
+        const text = doc.createElement('span')
+        text.textContent = issue.title ?? issue.id ?? 'issue'
+        text.style.opacity = issue.level === 'info' ? '0.7' : '0.95'
+        row.append(text)
+        if (issue.fix) {
+          const fix = issue.fix
+          const fixButton = explain(
             button(doc, issue.fix_label ?? fix, () => {
               if (fix === 'restart_lane' && !window.confirm('Restart the lane? Live responses will drop.')) return
               void post(use, { action: 'apply_fix', fix })
             }),
             'Apply the fix the lane suggests for this issue. Nothing else is changed.',
-          ),
-        )
+          )
+          issueButtons.push(fixButton)
+          row.append(fixButton)
+        }
+        issues.append(row)
       }
-      issues.append(row)
-    }
-    if ((health.issues ?? []).length === 0) {
-      const ok = doc.createElement('span')
-      ok.textContent = 'none'
-      ok.style.opacity = '0.6'
-      issues.append(ok)
+      if (list.length === 0) {
+        const ok = doc.createElement('span')
+        ok.textContent = 'none'
+        ok.style.opacity = '0.6'
+        issues.append(ok)
+      }
     }
 
     if (health.settings !== undefined && doc.activeElement !== timedInput) {
@@ -603,8 +680,12 @@ export function mountPanel(use: UseProxy): HTMLElement {
       sw.button.style.opacity = on ? '1' : '0.55'
     }
 
-    logView.value = logText.split('\n').slice(-LOG_LINES).join('\n')
-    messageLine.textContent = busy ? 'working…' : message
+    const nextLog = logText.split('\n').slice(-LOG_LINES).join('\n')
+    // Do not reset a selection or a scroll position while the user is reading.
+    if (logView.value !== nextLog && logView.selectionStart === logView.selectionEnd && !logView.scrollTop) {
+      logView.value = nextLog
+    }
+    messageLine.textContent = busy ? 'working…' : stale ? 'lane is not answering; values are the last reply' : message
   }
 
   const laneSwitch = action(

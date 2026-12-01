@@ -212,6 +212,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     let upstream: Socket | undefined
     let finished = false
     let sawData = false
+    /** The tunnel exists or the request has been written; a 502 is no longer valid. */
+    let ready = false
     let reported = false
     let counted = false
 
@@ -235,7 +237,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       try {
         blocked = options.gate?.() ?? null
       } catch {
-        blocked = null
+        // A gate that cannot answer must refuse, not open the lane.
+        blocked = 'strict: WARP status unknown'
       }
       if (blocked !== null) {
         warn(`refused ${authority} ${oneLine(blocked)}`)
@@ -243,6 +246,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         if (isConnect) respondRefused(client, 503, `Proxy: ${blocked}`)
         else respond(client, 503, JSON.stringify({ error: 'lane_unavailable', detail: blocked }))
         clear()
+        release()
         return
       }
     }
@@ -282,8 +286,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       warn(`upstream ${authority} route=${route} ms=${elapsed} ${oneLine(describe(reason))}`)
       report(502)
       // The client has not been told the tunnel exists yet, so a plain 502 is a
-      // valid answer for CONNECT too; a silent reset is not.
-      if (!sawData) {
+      // valid answer for CONNECT too; after that it would be parsed as TLS.
+      if (!sawData && !ready) {
         respond(client, 502, UPSTREAM_BODY)
         settle()
         return
@@ -350,6 +354,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         // here close events and the drain timer carry liveness.
         release()
         onReady(sock)
+        ready = true
         // In tun mode every upstream socket egresses through WARP, whether the
         // route is labelled warp or direct; the count is traffic through here.
         counted = true

@@ -21,7 +21,6 @@ var builtins = []string{
 	"zen.opencode.ai",
 	"models.opencode.ai",
 	"www.cloudflare.com",
-	"cloudflare.com",
 }
 
 var loopback = []string{"127.0.0.1", "localhost", "::1", "41987", "41988"}

@@ -412,13 +412,13 @@ func connectWarp(log *logging.Logger, ch *changes.Log) error {
 func openCodeEnv(bypass hosts.List) []string {
 	drop := func(key string) bool {
 		switch strings.ToUpper(key) {
-		case "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY":
+		case "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY":
 			return true
 		}
 		return false
 	}
 	base := os.Environ()
-	env := make([]string, 0, len(base)+6)
+	env := make([]string, 0, len(base)+8)
 	for _, kv := range base {
 		key := kv
 		if i := strings.IndexByte(kv, '='); i >= 0 {
@@ -433,8 +433,10 @@ func openCodeEnv(bypass hosts.List) []string {
 	return append(env,
 		"HTTPS_PROXY="+proxyURL,
 		"HTTP_PROXY="+proxyURL,
+		"ALL_PROXY="+proxyURL,
 		"https_proxy="+proxyURL,
 		"http_proxy="+proxyURL,
+		"all_proxy="+proxyURL,
 		"NO_PROXY="+noProxy,
 		"no_proxy="+noProxy,
 	)

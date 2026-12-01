@@ -12,8 +12,9 @@ const BUILTIN_PROVIDER_HOSTS: readonly string[] = [
   'zen.opencode.ai',
   'models.opencode.ai',
 ]
-// The egress trace never depends on the lane, in strict mode either.
-const TRACE_HOSTS: readonly string[] = ['www.cloudflare.com', 'cloudflare.com']
+// The egress trace never depends on the lane, in strict mode either. The bare
+// apex stays out: Bun treats it as a suffix, and would bypass *.cloudflare.com.
+const TRACE_HOSTS: readonly string[] = ['www.cloudflare.com']
 const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '41987', '41988']
 
 function sorted(values: string[]): string[] {
@@ -65,7 +66,7 @@ function normaliseHost(value: string): string | null {
   }
 
   host = host.toLowerCase().replace(/\.$/, '')
-  if (!host || /[\s/@]/.test(host)) return null
+  if (!host || /[\s/@,*=]/.test(host)) return null
   if (!port) return host
   if (!/^\d+$/.test(port)) return null
   const number = Number(port)

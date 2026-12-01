@@ -89,6 +89,8 @@ export async function startLane(ctx?: unknown): Promise<void> {
       const log = openLog(laneLogPath())
       const root = proxyRoot()
       const hostLog = opencodeLogPath()
+      const resume = resumeChannel(ctx)
+      log.info('lane', resume === undefined ? 'chat resume channel missing; walled chats stay manual' : 'chat resume channel available')
       const started = createLane({
         dir: root,
         version: typeof __PROXY_VERSION__ === 'string' ? __PROXY_VERSION__ : '0.0.0',
@@ -96,7 +98,7 @@ export async function startLane(ctx?: unknown): Promise<void> {
         opencodeConfig: join(process.env.USERPROFILE ?? '', '.config', 'opencode', 'opencode.json'),
         warpCli: '',
         log,
-        resume: resumeChannel(ctx),
+        resume,
         wallLogPath: hostLog === '' ? undefined : hostLog,
       })
       await started.start()

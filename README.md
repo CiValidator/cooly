@@ -97,11 +97,12 @@ panel; a hot reload can leave the panel wired to the previous bridge.
   environment.
 - One lane per machine. A second OpenCode process that finds the ports taken
   stands down without writing state or changing the environment.
-- The six proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`,
-  `http_proxy`, `NO_PROXY`, `no_proxy`) are set only in the OpenCode process
-  tree. They are never written to a file, registry or system setting.
+- The eight proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
+  `https_proxy`, `http_proxy`, `all_proxy`, `NO_PROXY`, `no_proxy`) are set only
+  in the OpenCode process tree. They are never written to a file, registry or
+  system setting.
 - Fail-open is the first rule: no live proxy environment may point at a closed
-  port. The plugin clears the six variables when it cannot bind, when it unloads
+  port. The plugin clears the eight variables when it cannot bind, when it unloads
   and on process exit. A successful bind re-asserts them.
 - Provider hosts, the OpenCode hosts, the egress-trace hosts and loopback are in
   `NO_PROXY`. `strict` removes the provider hosts from that list so the listener
@@ -130,7 +131,7 @@ stopping, `500` internal error.
 
 | Action | Arguments |
 | --- | --- |
-| `stop_lane` | none; enters bypass but keeps `41987` answering |
+| `stop_lane` | none; enters bypass but keeps `41987` answering; refused while `strict` is on |
 | `resume_now` | none; refused during a rotation |
 | `rotate_now` | none; manual rotation |
 | `repair_everything` | none |

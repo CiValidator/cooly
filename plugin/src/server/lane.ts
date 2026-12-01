@@ -403,7 +403,11 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const strictGate = (): string | null => {
     if (!settings.strict) return null
     const cached = warp.cached()
-    if (cached !== null && cached.status === 'connected') return null
+    if (cached !== null && cached.status === 'connected') {
+      const age = Date.now() - Date.parse(cached.readback_at)
+      // A stale "connected" is not evidence; the tunnel may have dropped since.
+      if (Number.isFinite(age) && age <= 15_000) return null
+    }
     return 'strict: no confirmed WARP connection'
   }
 
@@ -937,11 +941,16 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         2,
       ),
     stopLane: () => {
+      // Turning the lane off is direct egress; strict exists to forbid exactly
+      // that while WARP is the promise.
+      if (settings.strict) {
+        return reply('stop_lane', false, 'strict is on; turn strict off first')
+      }
       lnState = 'bypass'
       setMode('bypass', 'stop_lane')
       clearLaneEnv()
       // The listener stays open: a stopped lane dials direct rather than leaving
-      // a caller with a connection error, and section 1 promises exactly that.
+      // a caller with a connection error.
       persist()
       return { ...reply('stop_lane', true, 'lane stopped, dialling direct'), mode: 'bypass' }
     },
