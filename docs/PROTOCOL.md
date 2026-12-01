@@ -44,6 +44,15 @@ Plain HTTP, no TLS, no cookies, no redirects. Every request and reply body is
 `127.0.0.1` exclusively, so a second lane fails to bind instead of silently
 sharing the port.
 
+Only one lane can exist per machine. Two OpenCode servers can run at once, the
+desktop's service and a terminal `opencode`, and the second one to load the
+plugin finds both ports taken. It then stands down: one log line, no `state.json`
+write, no probe, rotate or repair timer, and no change to the environment, which
+still names the owner's proxy. Inside the owning process a plugin rebuild
+evaluates the module again; the lane handle and its reference count live on
+`globalThis`, so the copy that loads next reuses the running lane instead of
+binding a second one, and the lane stops only when the last copy unloads.
+
 ## 2. Authentication
 
 The launcher writes a control token to

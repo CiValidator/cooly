@@ -1,7 +1,8 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { existsSync, readFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { join } from 'node:path'
-import { PROXY_PORT } from '../shared/contract'
+import { CONTROL_PORT, PROXY_PORT } from '../shared/contract'
 import type {
   ControlReply,
   FixId,
@@ -44,6 +45,26 @@ const REPAIR_INTERVAL_MS = 20_000
 const STREAM_WAIT_MS = 60_000
 const STREAM_POLL_MS = 2_000
 const LOG_TAIL_BYTES = 8 * 1024
+
+/**
+ * True when something already accepts connections on a loopback port. A lane in
+ * another OpenCode process answers there, and this copy must not fight it.
+ */
+function portTaken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port })
+    let settled = false
+    const done = (taken: boolean) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(taken)
+    }
+    socket.setTimeout(400, () => done(true))
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
+}
 
 export interface LaneOptions {
   dir: string
@@ -139,6 +160,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let rotating = false
   let repairing = false
   let stopped = false
+  /** A second OpenCode server whose ports another lane already owns. */
+  let passive = false
   let noProxy = '127.0.0.1,localhost,::1,41987,41988'
   let bypass: (host: string) => boolean = () => false
   let hostCount = 0
@@ -958,6 +981,15 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       assertLaneEnv(noProxy)
       lnState = 'running'
       if (!existsSync(o.journalPath)) o.log.warn('lane', 'no journal yet; the launcher did not run')
+    } else if (await portTaken(CONTROL_PORT)) {
+      // Two OpenCode servers can run at once: the desktop's own and a terminal
+      // one. Only one lane can hold the ports, and its proxy is the one the
+      // process environment already names. This copy stands down quietly and
+      // leaves state.json, the timers and the environment to the owner.
+      passive = true
+      lnState = 'bypass'
+      o.log.info('lane', 'another cooly lane owns the ports; standing down')
+      return
     } else {
       enterBypass('port 41987 unavailable')
     }
@@ -979,7 +1011,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     deferTimer = null
     deferSince = 0
     lnState = 'stopping'
-    persist()
+    if (!passive) persist()
     if (probeTimer) clearInterval(probeTimer)
     if (rotateTimer) clearInterval(rotateTimer)
     if (repairTimer) clearInterval(repairTimer)
@@ -992,8 +1024,12 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     await proxy?.close()
     proxy = null
     proxyAddr = ''
-    clearLaneEnv()
-    writeState(o.dir, { ...snapshot(), state: 'stopped' })
+    // A passive copy never served anything, so the owner's state file and the
+    // environment that names it are left exactly as they are.
+    if (!passive) {
+      clearLaneEnv()
+      writeState(o.dir, { ...snapshot(), state: 'stopped' })
+    }
   }
 
   return { ...controller, start, stop }

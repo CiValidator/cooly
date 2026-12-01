@@ -139,10 +139,25 @@ function button(doc: Document, label: string, onClick: () => void): HTMLButtonEl
   return el
 }
 
-function section(doc: Document, label: string): HTMLElement {
+function section(doc: Document, label: string, help?: string): HTMLElement {
   const el = doc.createElement('div')
-  el.textContent = label
-  el.style.cssText = 'margin-top: 6px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.55;'
+  el.style.cssText =
+    'display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.55;'
+  const text = doc.createElement('span')
+  text.textContent = label
+  el.append(text)
+  if (help) el.append(hint(doc, help))
+  return el
+}
+
+/** A small circled question mark; the explanation is the tooltip. */
+function hint(doc: Document, text: string): HTMLElement {
+  const el = doc.createElement('span')
+  el.textContent = '?'
+  el.title = text
+  el.setAttribute('aria-label', text)
+  el.style.cssText =
+    'display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border-radius: 50%; border: 1px solid currentColor; font-size: 9px; line-height: 1; opacity: 0.6; cursor: help; flex: none;'
   return el
 }
 
@@ -154,25 +169,37 @@ export function mountPanel(use: UseCooly): HTMLElement {
   root.style.cssText = 'display: flex; flex-direction: column; gap: 4px; padding: 10px; font-size: 12px;'
 
   const title = doc.createElement('div')
-  title.textContent = 'cooly'
-  title.style.cssText = 'font-weight: 600; letter-spacing: 0.02em;'
+  title.style.cssText = 'display: flex; align-items: center; gap: 6px; font-weight: 600; letter-spacing: 0.02em;'
+  const titleText = doc.createElement('span')
+  titleText.textContent = 'cooly'
+  title.append(
+    titleText,
+    hint(
+      doc,
+      'cooly puts the model traffic of this OpenCode on a Cloudflare WARP address and can ask WARP for a fresh one whenever replies start to stall. Everything below is the live state of that lane on this computer.',
+    ),
+  )
   root.append(title)
 
   const rows = doc.createElement('div')
-  rows.style.cssText = 'display: grid; grid-template-columns: auto 1fr; gap: 2px 10px;'
+  rows.style.cssText = 'display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px;'
   root.append(rows)
 
-  root.append(section(doc, 'Issues'))
+  root.append(
+    section(doc, 'Issues', 'Problems the lane noticed by itself. A fix button appears only when there is one safe click for it.'),
+  )
   const issues = doc.createElement('div')
   issues.style.cssText = 'display: flex; flex-direction: column; gap: 3px;'
   root.append(issues)
 
-  root.append(section(doc, 'Switches'))
+  root.append(
+    section(doc, 'Switches', 'Settings for the lane. Each is saved to disk and still applies after OpenCode restarts.'),
+  )
   const toggles = doc.createElement('div')
   toggles.style.cssText = 'display: flex; flex-direction: column; gap: 2px;'
   root.append(toggles)
 
-  root.append(section(doc, 'Timed rotate'))
+  root.append(section(doc, 'Timed rotate', 'Ask WARP for a fresh address every so often, even while you are idle.'))
   const timed = doc.createElement('div')
   timed.style.cssText = 'display: flex; gap: 4px; align-items: center;'
   const timedInput = doc.createElement('input')
@@ -189,10 +216,16 @@ export function mountPanel(use: UseCooly): HTMLElement {
     }
     void post(use, { action: 'auto_rotate', on: true, seconds })
   })
-  timed.append(timedInput, timedApply)
+  timed.append(
+    timedInput,
+    timedApply,
+    hint(doc, 'How often to rotate, written like 45m, 3h or 2m 30s. Allowed range is 60 seconds to 24 hours.'),
+  )
   root.append(timed)
 
-  root.append(section(doc, 'Actions'))
+  root.append(
+    section(doc, 'Actions', 'Things you can do right now. Rotate and Repair cut open replies for a moment; the rest are safe to click any time.'),
+  )
   const actions = doc.createElement('div')
   actions.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px;'
   root.append(actions)
@@ -201,7 +234,9 @@ export function mountPanel(use: UseCooly): HTMLElement {
   messageLine.style.cssText = 'min-height: 14px; opacity: 0.8;'
   root.append(messageLine)
 
-  root.append(section(doc, 'Log'))
+  root.append(
+    section(doc, 'Log', 'The newest lines the lane wrote. Older lines are kept in a file and rotated hourly.'),
+  )
   const logView = doc.createElement('textarea')
   logView.readOnly = true
   logView.rows = LOG_LINES
@@ -224,32 +259,86 @@ export function mountPanel(use: UseCooly): HTMLElement {
     const live = use()
     const off = live.status !== 'active' || busy
     for (const el of actionButtons) el.disabled = off
-    const add = (key: string, value: string) => {
+    const add = (key: string, value: string, help: string) => {
       const k = doc.createElement('span')
       k.textContent = key
       k.style.opacity = '0.65'
       const v = doc.createElement('span')
       v.textContent = value
-      rows.append(k, v)
+      rows.append(k, v, hint(doc, help))
     }
     if (live.status !== 'active') {
-      add('lane', 'off: launch OpenCode through cooly')
+      add(
+        'lane',
+        'off: launch OpenCode through cooly',
+        'The lane is not answering, which normally means OpenCode was started directly instead of through cooly.exe. Quit OpenCode and start it with cooly.exe.',
+      )
       messageLine.textContent = message
       return
     }
     const settings = health.settings ?? {}
-    add('state', health.state ?? 'unknown')
-    add('mode', health.mode ?? 'unknown')
-    add('warp', warpLabel(warp.status))
-    add('listen', `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`)
-    add('probe', health.failures ? `${health.failures} failing` : 'ok')
-    add('rotation', `${health.rotation_count ?? 0} fresh · ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`)
-    add('tunnels', String(health.tunnels ?? 0))
-    add('blacklist', String(health.blacklist_size ?? 0))
-    add('chats', `${health.resume?.pending ?? 0} waiting${health.resume?.available ? '' : ' (manual)'}`)
-    if (health.wall_pause_until) add('paused', `until ${health.wall_pause_until}`)
-    add('warp-cli', health.warp_cli || 'not found')
-    add('generation', health.generation ?? 'none')
+    add(
+      'state',
+      health.state ?? 'unknown',
+      'What the lane is doing right now. running means model requests go through the local proxy. bypass means they go straight out instead, because the lane stopped or was told to stop.',
+    )
+    add(
+      'mode',
+      health.mode ?? 'unknown',
+      'lane sends model traffic through the tunnel. bypass does not. This is the intent, while state is what is actually happening.',
+    )
+    add(
+      'warp',
+      warpLabel(warp.status),
+      'The Cloudflare WARP tunnel the lane rotates. connected means the tunnel is up, so the internet sees a WARP address instead of your own.',
+    )
+    add(
+      'listen',
+      `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`,
+      'Two addresses that exist only on this computer. The first carries model traffic; the second is how this panel will talk to the lane. If both are empty, the lane is not listening.',
+    )
+    add(
+      'probe',
+      health.failures ? `${health.failures} failing` : 'ok',
+      'A small request the lane sends through itself every 20 seconds to prove the proxy really works. "ok" means the last checks got an answer.',
+    )
+    add(
+      'rotation',
+      `${health.rotation_count ?? 0} fresh · ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`,
+      'How many times the lane has asked WARP for a fresh address, and what the last ask did. idle means nothing has been asked yet in this session.',
+    )
+    add(
+      'tunnels',
+      String(health.tunnels ?? 0),
+      'How many model connections are open through the proxy right now. Zero is normal while nothing is being generated.',
+    )
+    add(
+      'blacklist',
+      String(health.blacklist_size ?? 0),
+      'Addresses that failed the probe and are set aside so they are not reused. "Clear list" in Actions forgets them.',
+    )
+    add(
+      'chats',
+      `${health.resume?.pending ?? 0} waiting${health.resume?.available ? '' : ' (manual)'}`,
+      'Replies that a rotation interrupted and that are waiting to continue. With auto-resume on, the lane continues them by itself; otherwise you press Resume.',
+    )
+    if (health.wall_pause_until) {
+      add(
+        'paused',
+        `until ${health.wall_pause_until}`,
+        'A long reply was being written, so the lane held rotations back rather than cut it off. Rotation resumes by itself after this time.',
+      )
+    }
+    add(
+      'warp-cli',
+      health.warp_cli || 'not found',
+      "Cloudflare's own command-line tool, which the lane uses to connect to and rotate the tunnel. The path is shown so a missing install is obvious.",
+    )
+    add(
+      'generation',
+      health.generation ?? 'none',
+      'The id of the launcher session that started this lane. It matches journal.json. none means the lane was started without the launcher.',
+    )
 
     for (const issue of health.issues ?? []) {
       const row = doc.createElement('div')
@@ -276,37 +365,54 @@ export function mountPanel(use: UseCooly): HTMLElement {
       issues.append(ok)
     }
 
-    const switchRow = (label: string, on: boolean, send: () => void) => {
+    const switchRow = (label: string, help: string, on: boolean, send: () => void) => {
       const row = doc.createElement('div')
       row.style.cssText = 'display: flex; gap: 6px; align-items: center;'
       const sw = button(doc, on ? 'on' : 'off', send)
       sw.style.opacity = on ? '1' : '0.6'
       const name = doc.createElement('span')
       name.textContent = label
-      row.append(sw, name)
+      row.append(sw, name, hint(doc, help))
       toggles.append(row)
     }
-    switchRow('auto-resume', settings.auto_resume === true, () =>
-      void post(use, { action: 'auto_resume', on: !settings.auto_resume }),
+    switchRow(
+      'auto-resume',
+      'When on, a reply that a rotation cut off is continued automatically. When off, it waits and you press Resume.',
+      settings.auto_resume === true,
+      () => void post(use, { action: 'auto_resume', on: !settings.auto_resume }),
     )
-    switchRow('auto-repair', settings.auto_repair === true, () =>
-      void post(use, { action: 'auto_repair', on: !settings.auto_repair }),
+    switchRow(
+      'auto-repair',
+      'When on, the lane checks its own local listener every 20 seconds and starts it again if it died. It never reconnects WARP behind your back.',
+      settings.auto_repair === true,
+      () => void post(use, { action: 'auto_repair', on: !settings.auto_repair }),
     )
-    switchRow('strict', settings.strict === true, () =>
-      void post(use, { action: 'strict', on: !settings.strict }),
+    switchRow(
+      'strict',
+      'When on, everything, including the model provider, goes through the tunnel. If WARP is not confirmed connected, requests are refused instead of quietly going direct. Leave it off unless you need that.',
+      settings.strict === true,
+      () => void post(use, { action: 'strict', on: !settings.strict }),
     )
-    switchRow('verbose logs', settings.verbose_logs === true, () =>
-      void post(use, { action: 'verbose_logs', on: !settings.verbose_logs }),
+    switchRow(
+      'verbose logs',
+      'When on, every host the proxy touches is written to the log. Useful while diagnosing something, noisy the rest of the time.',
+      settings.verbose_logs === true,
+      () => void post(use, { action: 'verbose_logs', on: !settings.verbose_logs }),
     )
-    switchRow('timed rotate', settings.auto_rotate === true, () => {
-      if (settings.auto_rotate === true) {
-        void post(use, { action: 'auto_rotate', on: false })
-        return
-      }
-      const typed = parseDuration(timedInput.value)
-      const seconds = isValidSeconds(typed) ? typed : (settings.auto_rotate_seconds ?? 3600)
-      void post(use, { action: 'auto_rotate', on: true, seconds })
-    })
+    switchRow(
+      'timed rotate',
+      'When on, the lane asks for a fresh address every interval below, whether or not you are working. Off means only Rotate and the stall detection rotate.',
+      settings.auto_rotate === true,
+      () => {
+        if (settings.auto_rotate === true) {
+          void post(use, { action: 'auto_rotate', on: false })
+          return
+        }
+        const typed = parseDuration(timedInput.value)
+        const seconds = isValidSeconds(typed) ? typed : (settings.auto_rotate_seconds ?? 3600)
+        void post(use, { action: 'auto_rotate', on: true, seconds })
+      },
+    )
     if (doc.activeElement !== timedInput) {
       timedInput.value = formatDuration(settings.auto_rotate_seconds ?? 3600)
     }
@@ -315,13 +421,33 @@ export function mountPanel(use: UseCooly): HTMLElement {
     messageLine.textContent = busy ? 'working…' : message
   }
 
-  const actionButtons = [
-    button(doc, 'Rotate', () => void post(use, { action: 'rotate_now' })),
-    button(doc, 'Repair', () => void post(use, { action: 'repair_everything' })),
-    button(doc, 'Direct', () => void post(use, { action: 'stop_lane' })),
-    button(doc, 'Resume', () => void post(use, { action: 'resume_now' })),
-    button(doc, 'Clear list', () => void post(use, { action: 'clear_blacklist' })),
-    button(doc, 'Diagnostics', () => {
+  const actionButtons: HTMLButtonElement[] = []
+  const action = (label: string, help: string, onClick: () => void): HTMLElement => {
+    const el = button(doc, label, onClick)
+    actionButtons.push(el)
+    const wrap = doc.createElement('span')
+    wrap.style.cssText = 'display: inline-flex; align-items: center; gap: 3px;'
+    wrap.append(el, hint(doc, help))
+    return wrap
+  }
+
+  actions.append(
+    action('Rotate', 'Ask WARP for a new address now. Open replies are cut and picked up again by auto-resume.', () =>
+      void post(use, { action: 'rotate_now' }),
+    ),
+    action('Repair', 'Check the local listener and WARP, and start whatever is missing again. It does not rotate the address.', () =>
+      void post(use, { action: 'repair_everything' }),
+    ),
+    action('Direct', 'Stop using the proxy and let traffic go straight out. The lane stays loaded and can be resumed.', () =>
+      void post(use, { action: 'stop_lane' }),
+    ),
+    action('Resume', 'Turn the proxy back on after Direct. Nothing else changes.', () =>
+      void post(use, { action: 'resume_now' }),
+    ),
+    action('Clear list', 'Forget the addresses that were marked bad, so they may be tried again.', () =>
+      void post(use, { action: 'clear_blacklist' }),
+    ),
+    action('Diagnostics', 'Copy a full report of the lane, the machine and its settings, ready to paste into a bug report.', () => {
       const live = use()
       if (live.status !== 'active' || !live.value) return
       void live.value
@@ -339,14 +465,13 @@ export function mountPanel(use: UseCooly): HTMLElement {
           for (const paint of mounted.keys()) paint()
         })
     }),
-    button(doc, 'Copy log', () => {
+    action('Copy log', 'Copy every line shown in the log below, not only the visible few.', () => {
       if (logText === '') return
       void navigator.clipboard?.writeText(logText)
       message = 'log copied'
       for (const paint of mounted.keys()) paint()
     }),
-  ]
-  actions.append(...actionButtons)
+  )
 
   paint()
   subscribe(paint, use, root)
@@ -450,7 +575,7 @@ export function pillView(
       ? 'cooly direct'
       : failing
         ? 'cooly failing'
-        : `cooly ${health.rotation_count ?? 0}`
+        : 'cooly lane'
   const rows: Array<{
     id: string
     label: string
@@ -459,7 +584,7 @@ export function pillView(
     run?: OpenPanel
   }> = []
   // Every pill click opens this menu, so the panel needs a row of its own.
-  if (open) rows.push({ id: 'open', label: 'Open cooly', detail: 'panel', run: open })
+  if (open) rows.push({ id: 'open', label: 'Open cooly', detail: 'status & actions', run: open })
   for (const issue of (health.issues ?? []).slice(0, 4)) {
     rows.push({
       id: issue.id ?? issue.title ?? 'issue',
@@ -474,7 +599,7 @@ export function pillView(
   return {
     label,
     tone,
-    title: `WARP ${warp.status ?? 'unknown'} · ${health.tunnels ?? 0} tunnel(s)`,
+    title: `WARP ${warp.status ?? 'unknown'} · ${health.tunnels ?? 0} tunnel(s) · ${health.rotation_count ?? 0} rotation(s)`,
     rows: rows.length === 0 ? undefined : rows,
   }
 }
