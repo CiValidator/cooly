@@ -58,6 +58,8 @@ function Write-Ok([string]$text)      { Write-Host ('   ok    ' + $text) }
 function Write-Skip([string]$text)    { Write-Host ('   skip  ' + $text) }
 function Write-Plan([string]$text)    { Write-Host ('   plan  ' + $text) }
 function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $script:problems.Add($text) }
+# A note is worth printing but needs no action, so it must not force exit 1.
+function Write-Note([string]$text)    { Write-Host ('   note  ' + $text) }
 
 function Get-Sha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -381,7 +383,7 @@ function Move-LegacyData {
     if ($DryRun) { Write-Plan ('delete the old product folder ' + $legacyRoot); return }
     $oldRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName.ToLower() -eq 'cooly' })
     if ($oldRunning.Count -gt 0) {
-        Write-Warn ('the old product is still running; close it before deleting ' + $legacyRoot + ' (reset.ps1 removes it)')
+        Write-Note ('the old product is still running; close it and run reset.ps1 to remove ' + $legacyRoot)
         return
     }
     try {
