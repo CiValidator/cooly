@@ -549,11 +549,14 @@ if (-not (Test-Path $servicePath)) {
 Write-Section 'shortcuts'
 $shell = $null
 try { $shell = New-Object -ComObject WScript.Shell } catch { Write-Warn 'WScript.Shell unavailable; shortcuts will be left alone' }
+$programs = [Environment]::GetFolderPath('Programs')
+$desktop = [Environment]::GetFolderPath('Desktop')
 $shortcuts = @(
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenCode (unltd).lnk'),
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Proxy.lnk'),
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\cooly.lnk'),
-    (Join-Path $env:USERPROFILE 'Desktop\OpenCode (unltd).lnk')
+    (Join-Path $programs 'OpenCode (unltd).lnk'),
+    (Join-Path $programs 'Proxy.lnk'),
+    (Join-Path $programs 'cooly.lnk'),
+    (Join-Path $desktop 'Proxy.lnk'),
+    (Join-Path $desktop 'OpenCode (unltd).lnk')
 )
 $shortcutFound = $false
 foreach ($shortcut in $shortcuts) {

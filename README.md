@@ -55,9 +55,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1
 ```
 
 The installer copies three files, adds one plugin entry to the global
-`opencode.json`, and carries `changes.md`, `logs`, `backup` and `baseline` over
-from the previous product folder when one exists. It never reformats the config:
-the entry is inserted as text after a parse check.
+`opencode.json`, creates a `Proxy` shortcut on the desktop, and carries
+`changes.md`, `logs`, `backup` and `baseline` over from the previous product
+folder when one exists. It never reformats the config: the entry is inserted as
+text after a parse check.
 
 Flags: `-DryRun` prints every action and changes nothing; `-NoLauncher` installs
 only the plugin; `-Source <path>` uses another repository root.

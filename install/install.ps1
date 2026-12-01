@@ -440,11 +440,41 @@ Write-Section 'registration'
 Register-Plugin (Join-Path $config 'opencode.json') $pluginDir
 
 Write-Section 'launcher'
+$launcher = Join-Path $root 'proxy.exe'
 if ($NoLauncher) {
     Write-Skip 'launcher copy not requested'
 } else {
-    Install-File (Join-Path $sourceRoot 'app\proxy.exe') (Join-Path $root 'proxy.exe')
+    Install-File (Join-Path $sourceRoot 'app\proxy.exe') $launcher
 }
+
+# The desktop may be redirected to OneDrive, so the shell's own folder is the
+# only reliable location.
+function New-DesktopShortcut {
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ([string]::IsNullOrWhiteSpace($desktop)) { Write-Warn 'no desktop folder; shortcut not created'; return }
+    $link = Join-Path $desktop 'Proxy.lnk'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -and -not $DryRun) {
+        Write-Skip 'launcher not installed yet; shortcut not created'
+        return
+    }
+    if ($DryRun) { Write-Plan ('create shortcut ' + $link); return }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($link)
+        $shortcut.TargetPath = $launcher
+        $shortcut.WorkingDirectory = $root
+        $shortcut.Description = 'Start OpenCode through the Proxy WARP lane'
+        # Borrow the OpenCode icon; fall back to the binary's own icon.
+        $app = Join-Path $env:LOCALAPPDATA 'Programs\ai.opencode.desktop\OpenCode.exe'
+        $shortcut.IconLocation = if (Test-Path -LiteralPath $app -PathType Leaf) { $app + ',0' } else { $launcher + ',0' }
+        $shortcut.Save()
+        Write-Ok ('created shortcut ' + $link)
+    } catch {
+        Write-Warn ('could not create shortcut: ' + $_.Exception.Message)
+    }
+}
+
+if (-not $NoLauncher) { New-DesktopShortcut }
 
 # The reset compares these hashes to prove the product did not write the config
 # after install. The opencode.json hash is refreshed after the one plugin entry,
