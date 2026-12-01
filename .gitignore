@@ -15,20 +15,18 @@ github-account.md
 *.pat
 *.token
 /token
-token
 .env
 .env.*
 !.env.example
 
 # reference trees, kept locally only; nothing here is built or imported
-ref/
+/ref/
 
 # lane runtime state
-.lane/
+/.lane/
 *.log
 
 # build output
-app/cooly.exe
 app/*.exe
 app/dist/
 plugin/dist/
@@ -41,4 +39,4 @@ Thumbs.db
 .vscode/
 
 # reference archives, kept locally only
-past.zip
+/past.zip

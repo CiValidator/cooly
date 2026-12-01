@@ -13,10 +13,6 @@ export const PROXY_KEYS = [
 
 const PROXY_URL = 'http://127.0.0.1:41987'
 
-export function laneProxyUrl(): string {
-  return PROXY_URL
-}
-
 export function assertLaneEnv(noProxy: string): void {
   const env = process.env as Record<string, string | undefined>
   env.HTTPS_PROXY = PROXY_URL
@@ -34,9 +30,4 @@ export function assertLaneEnv(noProxy: string): void {
 export function clearLaneEnv(): void {
   const env = process.env as Record<string, string | undefined>
   for (const key of PROXY_KEYS) delete env[key]
-}
-
-export function looksLikeLaneEnv(): boolean {
-  const env = process.env as Record<string, string | undefined>
-  return (env.HTTPS_PROXY ?? env.https_proxy ?? '').includes('127.0.0.1:41987')
 }

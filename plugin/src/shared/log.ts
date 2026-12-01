@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { stamp } from './util'
 
 export type Level = 'debug' | 'info' | 'warn' | 'error'
 
@@ -11,11 +12,6 @@ export interface Logger {
 }
 
 const RANK: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 }
-
-/** UTC, RFC 3339 with milliseconds, exactly as docs/PROTOCOL.md section 13. */
-export function stamp(at: Date = new Date()): string {
-  return at.toISOString()
-}
 
 /** YYYYMMDDTHH in UTC, the suffix the hourly archive uses. */
 export function hourKey(at: Date): string {
@@ -94,9 +90,4 @@ export function openLog(file: string, level: Level = 'info'): Logger {
     warn: (c, m) => write('warn', c, m),
     error: (c, m) => write('error', c, m),
   }
-}
-
-export function nullLogger(): Logger {
-  const noop = () => {}
-  return { debug: noop, info: noop, warn: noop, error: noop }
 }

@@ -1,5 +1,5 @@
 /**
- * Wire contract for the cooly lane, transcribed from docs/PROTOCOL.md.
+ * Wire contract for the Proxy lane, transcribed from docs/PROTOCOL.md.
  * Types only plus plain constants: no imports and no side effects.
  */
 
@@ -14,8 +14,6 @@ export type Mode = 'lane' | 'bypass'
 export type LaneState = 'running' | 'bypass' | 'stopping'
 
 /** `not_running` means the daemon did not answer, which is not `disconnected`. */
-export type WarpStatus = 'connected' | 'disconnected' | 'not_running' | 'unknown'
-
 export type ProbeResult =
   | 'ok'
   | 'proxy_down'
@@ -56,9 +54,6 @@ export type ActionName =
 export type RotationSource = 'manual' | 'wall' | 'timer'
 export type RotationState = 'idle' | 'holding' | 'connecting' | 'verifying'
 export type RotationResult = 'fresh' | 'reused' | 'down' | 'unreachable'
-
-/** Absolute path to `%LOCALAPPDATA%\cooly\token`. */
-export type TokenPath = string
 
 export interface Issue {
   id: string
@@ -135,12 +130,6 @@ export interface Health {
   issues: Issue[]
 }
 
-export interface WarpReply {
-  status: WarpStatus
-  readback_at: string
-  detail: string | null
-}
-
 export interface ToggleReply {
   on: boolean
 }
@@ -200,27 +189,6 @@ export interface StateFile {
   rotation: Rotation
   rotation_count: number
   wall_pause_until: string | null
-}
-
-export type JournalState = 'running' | 'stopping' | 'ended'
-
-export interface JournalDaemon {
-  pid: number
-  image: 'opencode-cli.exe' | 'opencode-pty.exe'
-  /** Without a usable start time an entry is recorded but never acted on. */
-  started: string | null
-}
-
-export interface Journal {
-  generation: string
-  state: JournalState
-  session_started_at: string
-  session_ended_at: string | null
-  session_end: boolean
-  warp_before: string
-  warp_left_connected: boolean | 'unknown'
-  forced_reset: boolean
-  session_daemons: JournalDaemon[]
 }
 
 export const ACTION_NAMES = [

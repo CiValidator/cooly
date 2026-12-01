@@ -25,18 +25,14 @@ export interface Guard {
   noteFresh(prefix: string | null): void
   pauseActive(now?: Date): boolean
   pauseUntil(now?: Date): string | null
-  /** Wall-pause expiry, for the health reply. */
-  wallPauseExceeded(now?: Date): boolean
   pending: {
     add(sessions: readonly string[]): void
     /** Sessions due for a retry right now; each one is marked as tried. */
     take(now?: Date): string[]
     count(now?: Date): number
     lastAt(): string | null
-    clear(): void
   }
   blacklist: {
-    has(prefix: string): boolean
     add(prefix: string): void
     clear(): void
     size(): number
@@ -128,6 +124,16 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
   const triedAt = new Map<string, number>()
   let lastResumeAt: string | null = null
 
+  /** Both maps are per-session and would otherwise keep every walled id forever. */
+  const pruneResume = (at: number): void => {
+    for (const [id, since] of pendingSince) {
+      if (at - since > RESUME_EXPIRY_MS) pendingSince.delete(id)
+    }
+    for (const [id, tried] of triedAt) {
+      if (at - tried > RESUME_EXPIRY_MS) triedAt.delete(id)
+    }
+  }
+
   const syncDay = (): void => {
     const key = dayKey(clock())
     if (key === blacklistDay) return
@@ -208,18 +214,10 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
     return false
   }
 
-  const wallPauseExceeded = (now?: Date): boolean => {
-    if (pauseAt === null) return false
-    const at = (now ?? clock()).getTime()
-    if (at < pauseAt) return false
-    pauseAt = null
-    log.info('guard', 'wall pause elapsed')
-    return true
-  }
-
   const pending = {
     add(sessions: readonly string[]): void {
       const now = clock().getTime()
+      pruneResume(now)
       for (const id of sessions) {
         if (id === '') continue
         pendingSince.set(id, now)
@@ -228,6 +226,7 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
     },
     take(now?: Date): string[] {
       const at = (now ?? clock()).getTime()
+      pruneResume(at)
       const due: string[] = []
       for (const [id, since] of pendingSince) {
         if (at - since > RESUME_EXPIRY_MS) {
@@ -247,6 +246,7 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
     },
     count(now?: Date): number {
       const at = (now ?? clock()).getTime()
+      pruneResume(at)
       let live = 0
       for (const since of pendingSince.values()) {
         if (at - since <= RESUME_EXPIRY_MS) live++
@@ -256,17 +256,9 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
     lastAt(): string | null {
       return lastResumeAt
     },
-    clear(): void {
-      pendingSince.clear()
-      triedAt.clear()
-    },
   }
 
   const blacklist = {
-    has(prefix: string): boolean {
-      syncDay()
-      return blacklistEntries.includes(prefix)
-    },
     add(prefix: string): void {
       syncDay()
       if (prefix === '' || blacklistEntries.includes(prefix)) return
@@ -287,5 +279,5 @@ export function createGuard(o: { log: Logger; now?: () => Date }): Guard {
     },
   }
 
-  return { classify, noteWall, noteFresh, pauseActive, pauseUntil, wallPauseExceeded, pending, blacklist }
+  return { classify, noteWall, noteFresh, pauseActive, pauseUntil, pending, blacklist }
 }

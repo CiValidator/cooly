@@ -24,7 +24,7 @@ const (
 )
 
 // Dir is the product folder.
-func Dir() string { return filepath.Join(localAppData(), "cooly") }
+func Dir() string { return filepath.Join(localAppData(), "Proxy") }
 
 // Path joins a file name inside the product folder.
 func Path(name string) string { return filepath.Join(Dir(), name) }
@@ -43,6 +43,26 @@ func LogDirPath() string { return Path(logDirName) }
 
 // EnsureDir creates the product folder.
 func EnsureDir() error { return os.MkdirAll(Dir(), 0o755) }
+
+// MigrateLegacy copies the previous product's audit trail into the new folder
+// once, when the new folder has none. It reports whether a file was copied.
+func MigrateLegacy() (bool, error) {
+	dst := Path("changes.md")
+	if _, err := os.Stat(dst); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	src := filepath.Join(filepath.Dir(Dir()), "cooly", "changes.md")
+	data, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, os.WriteFile(dst, data, 0o600)
+}
 
 // WriteToken creates a fresh 32 byte token and returns its hex form.
 func WriteToken() (string, error) {

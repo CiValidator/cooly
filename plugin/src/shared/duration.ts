@@ -42,11 +42,6 @@ export function formatDuration(seconds: number): string {
   return parts.join(' ')
 }
 
-export function clampSeconds(seconds: number): number {
-  if (!Number.isFinite(seconds) || seconds <= 0) return 300
-  return Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(seconds)))
-}
-
 export function isValidSeconds(seconds: number): boolean {
   return Number.isInteger(seconds) && seconds >= MIN_SECONDS && seconds <= MAX_SECONDS
 }

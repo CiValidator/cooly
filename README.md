@@ -1,11 +1,11 @@
-# cooly
+# Proxy
 
 A WARP lane for OpenCode on Windows. The lane starts with OpenCode, carries
 OpenCode's own traffic through Cloudflare WARP, and is gone when OpenCode
 exits. Provider traffic never enters the lane unless the user turns on `strict`,
 which is off by default.
 
-`cooly.exe` is the only extra program. It establishes the session (journal,
+`proxy.exe` is the only extra program. It establishes the session (journal,
 WARP, proxy environment) and launches OpenCode. The lane itself is a plugin
 inside OpenCode: a server module that binds the two loopback ports and speaks
 for the process that makes the requests, and a desktop panel that shows and
@@ -14,18 +14,20 @@ controls it.
 ## Status
 
 The plugin builds and both bundles load with the shapes OpenCode's loader
-expects. Nothing has been run against live WARP or a live OpenCode session yet.
+expects. The lane has been run on a live OpenCode session on Windows; WARP
+rotation and recovery still depend on the installed WARP client.
 
 ## What it changes on the machine
 
-- One folder: `%LOCALAPPDATA%\cooly\`. It holds the launcher, the control token,
+- One folder: `%LOCALAPPDATA%\Proxy\`. It holds the launcher, the control token,
   `state.json`, `settings.json`, `journal.json`, `changes.md` (an append-only log
   of every change with its before value, after value and undo), `launcher.pid`,
   and `logs\` with `launcher.log` and `lane.log`, each rotated hourly with at
   most 24 files.
-- One plugin folder: `%USERPROFILE%\.config\opencode\plugin\cooly\`, containing
-  `server.js` and `gui-experimental.cjs`. OpenCode discovers it by directory, so
-  no config file is edited.
+- One plugin folder: `%USERPROFILE%\.config\opencode\plugin\proxy\`, containing
+  `server.js` and `gui-experimental.cjs`. OpenCode's directory scan loads the
+  server half; the GUI half needs the one entry the installer adds to
+  `opencode.json`.
 - Two loopback ports while the lane runs: `127.0.0.1:41987` (proxy) and
   `127.0.0.1:41988` (control). Both are bound by the plugin inside
   `opencode-cli.exe` and released when that process exits. No external
@@ -40,7 +42,7 @@ expects. Nothing has been run against live WARP or a live OpenCode session yet.
   `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their lowercase forms. They are
   not written to a file, the registry, a profile or system settings, so ending
   the tree removes them.
-- Two `cooly.exe` processes while the session runs: the launcher and an idle
+- Two `proxy.exe` processes while the session runs: the launcher and an idle
   reaper. If the launcher is killed, the reaper disconnects WARP and finalises
   the journal within 20 s, then exits.
 
@@ -60,18 +62,18 @@ expects. Nothing has been run against live WARP or a live OpenCode session yet.
 Build both halves first:
 
 ```
-cd launcher;  go build -o ..\app\cooly.exe .\cmd\cooly
+cd launcher;  go build -o ..\app\proxy.exe .\cmd\proxy
 cd plugin;    npm install; npm run build
 ```
 
 Then `powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1`.
-It copies the launcher into `%LOCALAPPDATA%\cooly\` and the two bundles into
-`%USERPROFILE%\.config\opencode\plugin\cooly\`. It never edits `opencode.json`.
-`-DryRun` prints the plan and changes nothing.
+It copies the launcher into `%LOCALAPPDATA%\Proxy\` and the two bundles into
+`%USERPROFILE%\.config\opencode\plugin\proxy\`, then adds one entry to the global
+`opencode.json`. `-DryRun` prints the plan and changes nothing.
 
 ## How to start it
 
-Start `cooly.exe`, or start OpenCode normally. Both work.
+Start `proxy.exe`, or start OpenCode normally. Both work.
 
 Through the launcher, the session is journaled: WARP is connected when it is
 needed and disconnected at session end, and the reaper covers a killed launcher.
@@ -104,8 +106,8 @@ same work: stop the launcher and the reaper, remove the installed plugin folder,
 stop any recorded OpenCode daemon whose PID, image and start time still match,
 disconnect WARP only when the last session did not end cleanly, compare the
 config files with the stored hashes, repair the old `service.json` proxy keys if
-present, move `changes.md` to `%LOCALAPPDATA%\cooly-history\`, and delete
-`%LOCALAPPDATA%\cooly\`.
+present, move `changes.md` to `%LOCALAPPDATA%\Proxy-history\`, and delete
+`%LOCALAPPDATA%\Proxy\`.
 
 It is safe to run at any time, including twice, needs no elevation, and a second
 copy running at the same time prints `reset already running` and exits `3`

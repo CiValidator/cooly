@@ -8,6 +8,7 @@ import type {
   RepairReply,
 } from '../shared/contract'
 import { ACTION_NAMES, FIX_IDS } from '../shared/contract'
+import { isBusyFailure, isRecord } from '../shared/util'
 
 /** The lane implements exactly these; HTTP and body rules stay in this file. */
 export interface LaneController {
@@ -75,10 +76,6 @@ function isFixId(value: unknown): value is FixId {
   return typeof value === 'string' && FIX_IDS.some((name) => name === value)
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function badRequest(detail: string): DispatchResult {
   return { status: 400, reply: { error: 'bad_request', detail } }
 }
@@ -90,11 +87,6 @@ function busy(detail: string): DispatchResult {
 function failureStatus(action: ActionName, reply: ControlReply): number {
   if (!reply.accepted) return 200
   return ASYNC_ACTIONS.some((name) => name === action) ? 202 : 200
-}
-
-function isBusyFailure(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  return /in progress/i.test(error.message) || /busy/i.test(error.message)
 }
 
 /** Validates the whole body before any lane call; a `4xx` changes nothing. */

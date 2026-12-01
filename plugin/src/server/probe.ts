@@ -76,7 +76,7 @@ export function probeThrough(
       secure.on('secureConnect', () => {
         stage = 'http'
         secure!.write(
-          `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: cooly-probe\r\nAccept: */*\r\nConnection: close\r\n\r\n`,
+          `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: proxy-probe\r\nAccept: */*\r\nConnection: close\r\n\r\n`,
         )
       })
       secure.on('data', (data: Buffer) => {

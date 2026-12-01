@@ -1,11 +1,11 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { join } from 'node:path'
-import { coolyRoot, journalPath, laneLogPath, opencodeLogPath } from '../shared/paths'
+import { proxyRoot, journalPath, laneLogPath, opencodeLogPath } from '../shared/paths'
 import { openLog } from '../shared/log'
 import { createLane, type LaneHandle } from '../server/lane'
 import { clearLaneEnv } from '../server/env'
 
-declare const __COOLY_VERSION__: string
+declare const __PROXY_VERSION__: string
 
 type Lane = LaneHandle & { stop(): Promise<void> }
 
@@ -17,23 +17,22 @@ type Lane = LaneHandle & { stop(): Promise<void> }
  * reference, so an unload only stops the lane when the last copy lets go.
  */
 interface SharedLane {
-  handle: Lane
+  handle: Lane | null
   refs: number
+  /** The in-flight first start, so two copies cannot create two lanes. */
+  starting: Promise<Lane> | null
 }
 
-const LANE_SLOT = Symbol.for('cooly.lane')
+const LANE_SLOT = Symbol.for('proxy.lane')
+const EXIT_SLOT = Symbol.for('proxy.exit')
 
-function sharedLane(): SharedLane | null {
-  const value = (globalThis as unknown as Record<symbol, unknown>)[LANE_SLOT]
-  if (typeof value !== 'object' || value === null) return null
-  const shared = value as SharedLane
-  return typeof shared.handle?.stop === 'function' ? shared : null
-}
-
-function setSharedLane(value: SharedLane | null): void {
+function sharedLane(): SharedLane {
   const host = globalThis as unknown as Record<symbol, unknown>
-  if (value) host[LANE_SLOT] = value
-  else delete host[LANE_SLOT]
+  const value = host[LANE_SLOT]
+  if (typeof value === 'object' && value !== null) return value as SharedLane
+  const created: SharedLane = { handle: null, refs: 0, starting: null }
+  host[LANE_SLOT] = created
+  return created
 }
 
 /** True once this evaluated copy holds a reference; unload can fire twice. */
@@ -73,51 +72,74 @@ function resumeChannel(ctx: unknown): ((sessionID: string) => Promise<boolean>) 
 export async function startLane(ctx?: unknown): Promise<void> {
   if (held) return
   const shared = sharedLane()
-  if (shared) {
+  if (shared.handle !== null) {
     shared.refs += 1
     held = true
     // The handle keeps its own logger; this copy must not open a second one.
-    process.stderr.write('cooly: lane reused after plugin reload\n')
+    process.stderr.write('Proxy: lane reused after plugin reload\n')
     return
   }
-  const log = openLog(laneLogPath())
-  const root = coolyRoot()
-  const hostLog = opencodeLogPath()
-  const started = createLane({
-    dir: root,
-    version: typeof __COOLY_VERSION__ === 'string' ? __COOLY_VERSION__ : '0.0.0',
-    journalPath: journalPath(),
-    opencodeConfig: join(process.env.USERPROFILE ?? '', '.config', 'opencode', 'opencode.json'),
-    warpCli: '',
-    log,
-    resume: resumeChannel(ctx),
-    wallLogPath: hostLog === '' ? undefined : hostLog,
-  })
-  await started.start()
+  let owning = false
+  if (shared.starting === null) {
+    owning = true
+    shared.starting = (async () => {
+      const log = openLog(laneLogPath())
+      const root = proxyRoot()
+      const hostLog = opencodeLogPath()
+      const started = createLane({
+        dir: root,
+        version: typeof __PROXY_VERSION__ === 'string' ? __PROXY_VERSION__ : '0.0.0',
+        journalPath: journalPath(),
+        opencodeConfig: join(process.env.USERPROFILE ?? '', '.config', 'opencode', 'opencode.json'),
+        warpCli: '',
+        log,
+        resume: resumeChannel(ctx),
+        wallLogPath: hostLog === '' ? undefined : hostLog,
+      })
+      await started.start()
+      log.info('lane', `active in opencode-cli pid ${process.pid}`)
+      return started
+    })()
+  }
+  let started: Lane
+  try {
+    started = await shared.starting
+  } finally {
+    shared.starting = null
+  }
+  if (!owning) {
+    // The copy that created the promise owns the handle; this one only holds a
+    // reference, so it must not stop the lane the owner just installed.
+    shared.refs += 1
+    held = true
+    return
+  }
+  shared.handle = started
+  shared.refs = 1
   held = true
-  setSharedLane({ handle: started, refs: 1 })
-  log.info('lane', `active in opencode-cli pid ${process.pid}`)
 }
 
 export async function stopLane(): Promise<void> {
-  if (!held) {
-    clearLaneEnv()
-    return
-  }
+  // Unload can fire twice for one copy. The second call owns nothing, and must
+  // never clear an environment that a surviving lane still serves.
+  if (!held) return
   held = false
   const shared = sharedLane()
-  if (!shared) {
-    clearLaneEnv()
-    return
-  }
-  shared.refs -= 1
+  shared.refs = Math.max(0, shared.refs - 1)
   if (shared.refs > 0) return
-  setSharedLane(null)
-  await shared.handle.stop()
+  const handle = shared.handle
+  shared.handle = null
+  if (handle === null) return
+  await handle.stop()
 }
 
 // The host dies with OpenCode, so the process itself is the finalizer. Only
 // synchronous work is possible here: closing sockets and dropping the env.
-process.on('exit', () => {
-  clearLaneEnv()
-})
+// Registered once per process: a reload evaluates this module again.
+const host = globalThis as unknown as Record<symbol, unknown>
+if (host[EXIT_SLOT] !== true) {
+  host[EXIT_SLOT] = true
+  process.on('exit', () => {
+    clearLaneEnv()
+  })
+}

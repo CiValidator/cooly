@@ -3,15 +3,19 @@
     install.ps1 - put the built launcher and plugin where OpenCode looks.
 
     Copies three files and nothing else:
-      app\cooly.exe          -> %LOCALAPPDATA%\cooly\cooly.exe
-      plugin\dist\server.js  -> %USERPROFILE%\.config\opencode\plugin\cooly\server.js
-      plugin\dist\gui.cjs    -> %USERPROFILE%\.config\opencode\plugin\cooly\gui-experimental.cjs
+      app\proxy.exe          -> %LOCALAPPDATA%\Proxy\proxy.exe
+      plugin\dist\server.js  -> %USERPROFILE%\.config\opencode\plugin\proxy\server.js
+      plugin\dist\gui.cjs    -> %USERPROFILE%\.config\opencode\plugin\proxy\gui-experimental.cjs
 
     The plugin folder deliberately gets no package.json: without a name and an
     exports map, OpenCode's loader takes the file-name branch for the GUI bundle
     instead of resolving a package specifier that would not exist. One entry is
     added to the global opencode.json: OpenCode Desktop loads a plugin's GUI part
     only for plugins listed there. That is the only config edit.
+
+    An install over the previous product name carries its change log, logs,
+    backups and baselines into the new folder and removes the old plugin copy
+    and its opencode.json entry.
 
     Safe to run repeatedly: a file whose hash already matches is left alone.
     No elevation, no registry. reset.ps1 undoes all of it.
@@ -32,7 +36,7 @@ param(
 $ErrorActionPreference = 'Continue'
 
 # reset.ps1 takes the same name, so the two never interleave on one machine.
-$installMutex = New-Object System.Threading.Mutex($false, 'Local\cooly-reset')
+$installMutex = New-Object System.Threading.Mutex($false, 'Local\proxy-reset')
 $haveMutex = $false
 try { $haveMutex = $installMutex.WaitOne(0) }
 catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
@@ -42,9 +46,10 @@ if (-not $haveMutex) {
 }
 
 $sourceRoot = if ($Source) { (Resolve-Path $Source).Path } else { Split-Path -Parent $PSScriptRoot }
-$root       = Join-Path $env:LOCALAPPDATA 'cooly'
+$root       = Join-Path $env:LOCALAPPDATA 'Proxy'
+$legacyRoot = Join-Path $env:LOCALAPPDATA 'cooly'
 $config     = Join-Path $env:USERPROFILE '.config\opencode'
-$pluginDir  = Join-Path $config 'plugin\cooly'
+$pluginDir  = Join-Path $config 'plugin\proxy'
 
 $script:problems = New-Object System.Collections.Generic.List[string]
 
@@ -115,8 +120,7 @@ function Add-Change([string]$id, [string]$phase, [string]$action, [string]$from,
 
 # OpenCode Desktop loads a plugin's GUI part only for plugins listed in the
 # global opencode.json. The directory scan alone loads the server half, so the
-# one entry is what makes the panel and pill appear. Every other key and plugin
-# is kept.
+# one entry is what makes the panel appear. Every other key and plugin is kept.
 function Register-Plugin([string]$file, [string]$entry) {
     $want = $entry.Replace('\', '/').TrimEnd('/')
 
@@ -177,7 +181,7 @@ function Register-Plugin([string]$file, [string]$entry) {
         Write-Warn ('could not back up ' + $file + ': ' + $_.Exception.Message)
     }
     Add-Change $id 'start' 'register plugin' 'absent' $want $file $revert 'pending'
-    $tmp = $file + '.cooly.tmp'
+    $tmp = $file + '.proxy.tmp'
     try {
         # Insert the one entry as text instead of re-serialising the document:
         # the file holds the user's providers and keys, and a round trip through
@@ -208,7 +212,7 @@ function Register-Plugin([string]$file, [string]$entry) {
         # it needs a real backup name, so one is passed and then removed.
         $null = $next | ConvertFrom-Json -ErrorAction Stop
         [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
-        $swap = $file + '.cooly.bak'
+        $swap = $file + '.proxy.bak'
         [IO.File]::Replace($tmp, $file, $swap)
         Remove-Item -LiteralPath $swap -Force -ErrorAction SilentlyContinue
         Write-Ok ('registered ' + $want)
@@ -254,9 +258,146 @@ function Install-File([string]$from, [string]$to) {
     }
 }
 
-Write-Host 'cooly install'
+# Cuts one quoted plugin path out of the plugins array as text, so the user's
+# providers and keys keep their exact formatting.
+function Remove-PluginEntry([string]$file, [string]$entry) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    $raw = $null
+    try { $raw = [IO.File]::ReadAllText($file) }
+    catch { Write-Warn ('could not read ' + $file + ': ' + $_.Exception.Message); return }
+    $pattern = '"' + [regex]::Escape($entry) + '"'
+    if (-not [regex]::IsMatch($raw, $pattern)) { return }
+    $key = [regex]::Match($raw, '"plugins"\s*:\s*\[')
+    if (-not $key.Success) {
+        Write-Warn ('could not find the plugins array in ' + $file)
+        return
+    }
+    if ($DryRun) {
+        Write-Plan ('remove the old ' + $entry + ' entry from ' + $file)
+        return
+    }
+    $id = New-ChangeId
+    Add-Change $id 'start' 'remove old plugin entry' 'present' 'absent' $file ('add ' + $entry + ' back') 'pending'
+    try {
+        $start = $key.Index + $key.Length
+        $depth = 1
+        $i = $start
+        $inStr = $false
+        $esc = $false
+        while ($i -lt $raw.Length) {
+            $ch = $raw[$i]
+            if ($inStr) {
+                if ($esc) { $esc = $false }
+                elseif ($ch -eq '\') { $esc = $true }
+                elseif ($ch -eq '"') { $inStr = $false }
+            } elseif ($ch -eq '"') { $inStr = $true }
+            elseif ($ch -eq '[') { $depth++ }
+            elseif ($ch -eq ']') { $depth--; if ($depth -eq 0) { break } }
+            $i++
+        }
+        $inner = $raw.Substring($start, $i - $start)
+        $nextInner = [regex]::Replace($inner, '\s*,\s*' + $pattern, '')
+        $nextInner = [regex]::Replace($nextInner, $pattern + '\s*,\s*', '')
+        $nextInner = [regex]::Replace($nextInner, $pattern, '')
+        $next = $raw.Substring(0, $start) + $nextInner + $raw.Substring($i)
+        $null = $next | ConvertFrom-Json -ErrorAction Stop
+        $tmp = $file + '.proxy.tmp'
+        [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
+        $swap = $file + '.proxy.bak'
+        [IO.File]::Replace($tmp, $file, $swap)
+        Remove-Item -LiteralPath $swap -Force -ErrorAction SilentlyContinue
+        Write-Ok ('removed the old plugin entry from ' + $file)
+        Add-Change $id 'end' 'remove old plugin entry' 'present' 'absent' $file ('add ' + $entry + ' back') 'ok'
+    } catch {
+        Write-Warn ('could not remove the old plugin entry: ' + $_.Exception.Message)
+        Add-Change $id 'end' 'remove old plugin entry' 'present' 'absent' $file ('add ' + $entry + ' back') 'failed'
+    }
+}
+
+# One install under the previous product name must not lose its audit record or
+# leave a second plugin copy that the loader would pick up.
+function Move-LegacyData {
+    if (-not (Test-Path -LiteralPath $legacyRoot -PathType Container)) { return }
+    $items = @(
+        (Join-Path $legacyRoot 'changes.md'),
+        (Join-Path $legacyRoot 'backup'),
+        (Join-Path $legacyRoot 'baseline'),
+        (Join-Path $legacyRoot 'logs')
+    )
+    $items += @(Get-ChildItem -LiteralPath $legacyRoot -Filter 'changes-*.md' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($from in $items) {
+        if (-not (Test-Path -LiteralPath $from)) { continue }
+        $name = Split-Path -Leaf $from
+        $to = Join-Path $root $name
+        if (Test-Path -LiteralPath $to) {
+            Write-Skip ('the old ' + $name + ' was not carried over; the new one already exists')
+            continue
+        }
+        if ($DryRun) {
+            Write-Plan ('copy ' + $from + ' -> ' + $to)
+            continue
+        }
+        $id = New-ChangeId
+        Add-Change $id 'start' 'carry over old data' $from $to $to ('remove ' + $to) 'pending'
+        try {
+            $parent = Split-Path -Parent $to
+            if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+                New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
+            }
+            Copy-Item -LiteralPath $from -Destination $to -Recurse -Force -ErrorAction Stop
+            Write-Ok ('carried over ' + $to)
+            Add-Change $id 'end' 'carry over old data' $from $to $to ('remove ' + $to) 'ok'
+        } catch {
+            Write-Warn ('could not carry over ' + $from + ': ' + $_.Exception.Message)
+            Add-Change $id 'end' 'carry over old data' $from $to $to ('remove ' + $to) 'failed'
+        }
+    }
+
+    foreach ($oldPlugin in @((Join-Path $config 'plugin\cooly'), (Join-Path $config 'plugins\cooly'))) {
+        if (-not (Test-Path -LiteralPath $oldPlugin -PathType Container)) { continue }
+        if ($DryRun) {
+            Write-Plan ('remove the old plugin copy ' + $oldPlugin)
+            continue
+        }
+        $id = New-ChangeId
+        Add-Change $id 'start' 'remove old plugin copy' 'present' 'absent' $oldPlugin 'reinstall the old plugin' 'pending'
+        try {
+            Remove-Item -LiteralPath $oldPlugin -Recurse -Force -ErrorAction Stop
+            Write-Ok ('removed the old plugin copy ' + $oldPlugin)
+            Add-Change $id 'end' 'remove old plugin copy' 'present' 'absent' $oldPlugin 'reinstall the old plugin' 'ok'
+        } catch {
+            Write-Warn ('could not remove ' + $oldPlugin + ': ' + $_.Exception.Message)
+            Add-Change $id 'end' 'remove old plugin copy' 'present' 'absent' $oldPlugin 'reinstall the old plugin' 'failed'
+        }
+    }
+
+    foreach ($oldEntry in @(
+        ((Join-Path $config 'plugin\cooly').Replace('\', '/').TrimEnd('/')),
+        ((Join-Path $config 'plugins\cooly').Replace('\', '/').TrimEnd('/'))
+    )) {
+        Remove-PluginEntry (Join-Path $config 'opencode.json') $oldEntry
+    }
+
+    if ($DryRun) { Write-Plan ('delete the old product folder ' + $legacyRoot); return }
+    $oldRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName.ToLower() -eq 'cooly' })
+    if ($oldRunning.Count -gt 0) {
+        Write-Warn ('the old product is still running; close it before deleting ' + $legacyRoot + ' (reset.ps1 removes it)')
+        return
+    }
+    try {
+        Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction Stop
+        Write-Ok ('deleted the old product folder ' + $legacyRoot)
+    } catch {
+        Write-Warn ('the old product folder is still present (its proxy.exe may be running); reset.ps1 removes it')
+    }
+}
+
+Write-Host 'Proxy install'
 Write-Host ('source: ' + $sourceRoot)
 if ($DryRun) { Write-Host 'mode:   dry run, nothing will be changed' }
+
+Write-Section 'previous install'
+Move-LegacyData
 
 Write-Section 'plugin'
 Install-File (Join-Path $sourceRoot 'plugin\dist\server.js') (Join-Path $pluginDir 'server.js')
@@ -284,7 +425,7 @@ if (Test-Path -LiteralPath $staleManifest -PathType Leaf) {
 
 # The loader scans both directory names; a stale copy under the other name would
 # load twice, so it is reported rather than silently ignored.
-$other = Join-Path $config 'plugins\cooly'
+$other = Join-Path $config 'plugins\proxy'
 if (Test-Path -LiteralPath $other -PathType Container) {
     Write-Warn ('a second plugin copy exists at ' + $other + '; remove one of the two, or the lane loads twice')
 }
@@ -296,7 +437,7 @@ Write-Section 'launcher'
 if ($NoLauncher) {
     Write-Skip 'launcher copy not requested'
 } else {
-    Install-File (Join-Path $sourceRoot 'app\cooly.exe') (Join-Path $root 'cooly.exe')
+    Install-File (Join-Path $sourceRoot 'app\proxy.exe') (Join-Path $root 'proxy.exe')
 }
 
 # The reset compares these hashes to prove the product did not write the config
@@ -335,7 +476,7 @@ Save-Baseline 'service.json'  (Join-Path $config 'service.json')
 Write-Section 'result'
 if ($script:problems.Count -eq 0) {
     if ($DryRun) { Write-Host '   Dry run complete. Nothing was changed.' }
-    else { Write-Host '   Done. Start cooly.exe, or start OpenCode directly.' }
+    else { Write-Host '   Done. Start proxy.exe, or start OpenCode directly.' }
     exit 0
 }
 foreach ($problem in $script:problems) { Write-Host ('   failed ' + $problem) }

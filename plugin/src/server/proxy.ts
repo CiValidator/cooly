@@ -10,6 +10,7 @@ const DRAIN_MS = 10_000
 const MAX_CONNECTION_MS = 120_000
 const CLOSE_GRACE_MS = 2_000
 const HEADER_LIMIT = 64 * 1024
+const MAX_CONNECTIONS = 512
 
 const BAD_BODY = '{"error":"bad_request"}'
 const UPSTREAM_BODY = '{"error":"upstream"}'
@@ -162,6 +163,9 @@ function absoluteTarget(target: string): { host: string; port: number; origin: s
 export function createProxy(options: ProxyOptions): ProxyHandle {
   const sockets = new Set<Socket>()
   const server = createServer()
+  // A local process must not be able to exhaust descriptors before sending
+  // headers; net drops and destroys anything past the cap.
+  server.maxConnections = MAX_CONNECTIONS
   let listening = false
   let closed = false
   let activeTunnels = 0
@@ -199,6 +203,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     port: number,
     started: number,
     isConnect: boolean,
+    release: () => void,
     onReady: (upstream: Socket) => void,
   ): void {
     const authority = withPort(host, port)
@@ -235,7 +240,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       if (blocked !== null) {
         warn(`refused ${authority} ${oneLine(blocked)}`)
         report(503)
-        if (isConnect) respondRefused(client, 503, `cooly: ${blocked}`)
+        if (isConnect) respondRefused(client, 503, `Proxy: ${blocked}`)
         else respond(client, 503, JSON.stringify({ error: 'lane_unavailable', detail: blocked }))
         clear()
         return
@@ -341,6 +346,9 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         sock.on('error', (error) => {
           if (!finished) fail(error)
         })
+        // The 120 s deadline bounds only the wait for a usable connection; from
+        // here close events and the drain timer carry liveness.
+        release()
         onReady(sock)
         // In tun mode every upstream socket egresses through WARP, whether the
         // route is labelled warp or direct; the count is traffic through here.
@@ -354,8 +362,15 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     sock.once('error', onConnectError)
   }
 
-  function tunnel(client: Socket, host: string, port: number, extra: Buffer, started: number): void {
-    open(client, host, port, started, true, (upstream) => {
+  function tunnel(
+    client: Socket,
+    host: string,
+    port: number,
+    extra: Buffer,
+    started: number,
+    release: () => void,
+  ): void {
+    open(client, host, port, started, true, release, (upstream) => {
       client.write(ESTABLISHED)
       if (extra.length) upstream.write(extra)
       client.pipe(upstream)
@@ -372,8 +387,9 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     origin: string,
     extra: Buffer,
     started: number,
+    release: () => void,
   ): void {
-    open(client, host, port, started, false, (upstream) => {
+    open(client, host, port, started, false, release, (upstream) => {
       const lines = [`${parsed.method} ${origin} ${parsed.version}`]
       if (parsed.headers) lines.push(parsed.headers)
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
@@ -384,7 +400,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
     })
   }
 
-  function request(client: Socket, head: string, extra: Buffer, started: number): void {
+  function request(client: Socket, head: string, extra: Buffer, started: number, release: () => void): void {
     const parsed = parseHead(head)
     if (!parsed) {
       respond(client, 400, BAD_BODY)
@@ -397,7 +413,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         respond(client, 400, BAD_BODY)
         return
       }
-      tunnel(client, target.host, target.port, extra, started)
+      tunnel(client, target.host, target.port, extra, started, release)
       return
     }
 
@@ -406,7 +422,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
       respond(client, 400, BAD_BODY)
       return
     }
-    forward(client, parsed, target.host, target.port, target.origin, extra, started)
+    forward(client, parsed, target.host, target.port, target.origin, extra, started, release)
   }
 
   function serve(socket: Socket): void {
@@ -420,6 +436,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
 
     const deadline = setTimeout(() => destroy(socket), MAX_CONNECTION_MS)
     deadline.unref()
+    // Handover retires the deadline: it bounds acceptance, not the transfer.
+    const release = (): void => clearTimeout(deadline)
     socket.once('close', () => clearTimeout(deadline))
 
     let buffer = Buffer.alloc(0)
@@ -445,7 +463,7 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
         socket.pause()
         const head = buffer.subarray(0, end).toString('latin1')
         const extra = buffer.subarray(end + 4)
-        request(socket, head, extra, Date.now())
+        request(socket, head, extra, Date.now(), release)
       } catch (error) {
         handedOver = true
         socket.removeListener('data', onData)

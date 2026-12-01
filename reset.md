@@ -21,16 +21,16 @@ Only these things, and nothing outside them:
 3. WARP connect at launch and disconnect at session end, both journaled, and a
    journaled rotation in between that changes the machine-wide egress `/64` for
    a moment. The state before the first change is recorded in `journal.json`.
-4. A second `cooly.exe` in reaper mode, `--reaper <pid>`, idle during the
+4. A second `proxy.exe` in reaper mode, `--reaper <pid>`, idle during the
    session. If the launcher dies without a clean exit, it disconnects WARP and
    finalises the journal within 20 s, then exits.
 5. One installed plugin folder:
-   `%USERPROFILE%\.config\opencode\plugin\cooly\`, or `plugins\cooly\` if that
+   `%USERPROFILE%\.config\opencode\plugin\proxy\`, or `plugins\proxy\` if that
    is the name the loader used. It holds the lane and the panel, and it does
    nothing unless the launcher has started a session. One entry in the global
    `opencode.json` names that folder: OpenCode Desktop loads a plugin's GUI part
    only for plugins listed there.
-6. One data folder: `%LOCALAPPDATA%\cooly\`. It holds `cooly.exe`, the control
+6. One data folder: `%LOCALAPPDATA%\Proxy\`. It holds `proxy.exe`, the control
    token, `journal.json`, `state.json`, `settings.json`, `launcher.pid`,
    `changes.md` — an append-only log of every change, with the before value, the
    after value and the exact location — `baseline\` (the config hashes the
@@ -75,13 +75,13 @@ one also exits `1`.
 
 ## What the script does, in order
 
-1. Stops any process whose name starts with `cooly`: launcher mode first, then
+1. Stops any process named `proxy` or `cooly`: launcher mode first, then
    reaper mode (`--reaper <pid>`), each with the same `Wait-Process` check and a
    warning if it will not die. If OpenCode is still running, it says so first:
    the launcher holds the app in a kill-on-close job, so this step ends it too.
-2. Removes the cooly entry from the global `opencode.json`, leaving every other
+2. Removes the product plugin entry from the global `opencode.json`, leaving every other
    key and plugin in place, then removes the installed plugin,
-   `%USERPROFILE%\.config\opencode\plugin\cooly\` or `plugins\cooly\` if that is
+   `%USERPROFILE%\.config\opencode\plugin\proxy\` or `plugins\proxy\` if that is
    the one present, and nothing else in `.config\opencode`. With `-Force`, also
    leftover `OpencodeUnlimited-*` processes.
 3. Reads `journal.json`. If it lists an OpenCode background daemon that was
@@ -108,18 +108,19 @@ one also exits `1`.
    only those keys. The rest, including `password`, is preserved. The plugin
    never writes that file; the reset is allowed to clean it because that was the
    old lockout.
-7. Removes the product shortcut if one exists and points at `cooly.exe`.
-8. Deletes `%LOCALAPPDATA%\cooly\` (with `-KeepLogs`, keeps `logs\`,
+7. Removes the product shortcut if one exists and points at `proxy.exe`.
+8. Deletes `%LOCALAPPDATA%\Proxy\` and the previous `%LOCALAPPDATA%\cooly\` folder
+   (with `-KeepLogs`, keeps `logs\`,
    `changes.md` and `journal.json` in place). Before deleting, it copies
    `changes.md` to
-   `%LOCALAPPDATA%\cooly-history\changes-<timestamp>.md`, so the record of
+   `%LOCALAPPDATA%\Proxy-history\changes-<timestamp>.md`, so the record of
    what happened survives the reset, and appends one `actor: reset` entry to
    that copy describing the batch. The entry is one JSON line with the same ten
    fields as every other entry, so a reader keeps working.
 9. Deletes `%LOCALAPPDATA%\opencode-unlimited\` if the old product left it.
 10. Removes stale user-PATH entries pointing into either folder, after saving
     the old value to
-    `%LOCALAPPDATA%\cooly-history\path-before-reset-<timestamp>.txt`, so the
+    `%LOCALAPPDATA%\Proxy-history\path-before-reset-<timestamp>.txt`, so the
     edit can be undone by hand.
 11. Reports `OUC*` firewall rules. Deletes them only with `-RemoveLegacyFirewall`
     in an elevated shell.
@@ -127,7 +128,7 @@ one also exits `1`.
     `-RemoveLegacyTasks` in an elevated shell.
 13. Verifies that ports `41987`/`41988` are free — the lane listener lives in the
     OpenCode plugin, so a still-open port means OpenCode is still running —
-    that no `cooly` process remains, and prints the final WARP status.
+    that no `Proxy` process remains, and prints the final WARP status.
 
 Safe to run twice. Every step tolerates "already gone". A second copy started while
 one is still running exits `3` and touches nothing.
@@ -142,6 +143,7 @@ on for at most 5 s. A wedged WARP service therefore ends with a warning and exit
 Run these in a normal PowerShell window, in this order.
 
 ```powershell
+taskkill /IM proxy.exe /F
 taskkill /IM cooly.exe /F
 ```
 
@@ -160,23 +162,23 @@ worth keeping.
 
 ```powershell
 $cfg = "$env:USERPROFILE\.config\opencode\opencode.json"
-$entry = "$env:USERPROFILE\.config\opencode\plugin\cooly".Replace('\', '/')
+$entry = "$env:USERPROFILE\.config\opencode\plugin\proxy".Replace('\', '/')
 $doc = Get-Content $cfg -Raw | ConvertFrom-Json
 $doc.plugins = @($doc.plugins | Where-Object { $_ -ne $entry })
 $doc | ConvertTo-Json -Depth 100 | Set-Content $cfg -Encoding UTF8
-Remove-Item "$env:USERPROFILE\.config\opencode\plugin\cooly" -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:USERPROFILE\.config\opencode\plugins\cooly" -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory "$env:LOCALAPPDATA\cooly-history" -Force | Out-Null
-Copy-Item "$env:LOCALAPPDATA\cooly\changes.md" "$env:LOCALAPPDATA\cooly-history\changes-manual.md" -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:LOCALAPPDATA\cooly" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:USERPROFILE\.config\opencode\plugin\proxy" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:USERPROFILE\.config\opencode\plugins\proxy" -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory "$env:LOCALAPPDATA\Proxy-history" -Force | Out-Null
+Copy-Item "$env:LOCALAPPDATA\Proxy\changes.md" "$env:LOCALAPPDATA\Proxy-history\changes-manual.md" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Proxy" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\opencode-unlimited" -Recurse -Force -ErrorAction SilentlyContinue
 
 $old = [Environment]::GetEnvironmentVariable('Path','User')
-$keep = ($old -split ';' | Where-Object { $_ -and ($_ -notmatch 'opencode-unlimited\\bin') -and ($_ -notmatch 'cooly\\') }) -join ';'
+$keep = ($old -split ';' | Where-Object { $_ -and ($_ -notmatch 'opencode-unlimited\\bin') -and ($_ -notmatch 'Proxy\\') }) -join ';'
 [Environment]::SetEnvironmentVariable('Path', $keep, 'User')
 ```
 
-If `opencode.json` has comments, remove the one line naming the cooly folder by
+If `opencode.json` has comments, remove the one line naming the Proxy folder by
 hand instead of running the `ConvertFrom-Json` block.
 
 Legacy cleanup, only if you want it gone. These two need an elevated PowerShell.
@@ -215,7 +217,7 @@ This product never deletes the registration, so there is nothing to re-register.
 
 **The pane says LANE OFF.**
 That is the normal state when OpenCode was started without the launcher. Nothing
-is broken and nothing needs resetting. Start it through `cooly.exe`, or
+is broken and nothing needs resetting. Start it through `proxy.exe`, or
 ignore it.
 
 **A terminal inside OpenCode cannot reach the internet after OpenCode closed.**
@@ -250,10 +252,10 @@ connected, the journal tells the script to disconnect it; without a journal, che
 All five should hold:
 
 ```powershell
-Get-Process cooly* -ErrorAction SilentlyContinue        # nothing
+Get-Process Proxy* -ErrorAction SilentlyContinue        # nothing
 Get-NetTCPConnection -LocalPort 41987,41988 -State Listen  # nothing
-Test-Path "$env:LOCALAPPDATA\cooly"                    # False
-Test-Path "$env:USERPROFILE\.config\opencode\plugin\cooly"  # False
+Test-Path "$env:LOCALAPPDATA\Proxy"                    # False
+Test-Path "$env:USERPROFILE\.config\opencode\plugin\proxy"  # False
 warp-cli status                                            # Disconnected after a lane session
 ```
 
@@ -267,11 +269,11 @@ warp-cli status                                            # Disconnected after 
   launcher keeps the app in a kill-on-close job; close OpenCode first when a
   normal exit matters.
 - `opencode.json`: every key and every other plugin. The reset removes only the
-  one cooly plugin entry. `service.json` is only ever cleaned of the old
+  one Proxy plugin entry. `service.json` is only ever cleaned of the old
   product's proxy keys, after a backup; nothing else in it is changed.
-- `%LOCALAPPDATA%\Cooly-dev\`, the developer folder with the throwaway
+- `%LOCALAPPDATA%\Proxy-dev\`, the developer folder with the throwaway
   account note. It is outside the product and the reset leaves it alone.
-- `%LOCALAPPDATA%\cooly-history\`, the preserved change logs and the saved
+- `%LOCALAPPDATA%\Proxy-history\`, the preserved change logs and the saved
   user-PATH value. The reset only adds to it; nothing deletes it. Remove it by
   hand when the history is no longer wanted.
 - WARP's registration, mode, scope and service state. The reset can call

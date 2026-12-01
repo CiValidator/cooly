@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { Logger } from '../shared/log'
+import { delay, stamp } from '../shared/util'
 
 export type WarpStatus = 'connected' | 'disconnected' | 'not_running' | 'unknown'
 
@@ -74,17 +75,6 @@ interface RunResult {
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref()
-  })
-}
-
-function nowIso(): string {
-  return new Date().toISOString()
 }
 
 function cap(text: string): string {
@@ -274,7 +264,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
   const cliPresent = (): boolean => resolve() !== ''
 
   const readStatus = async (): Promise<WarpReply> => {
-    const at = nowIso()
+    const at = stamp()
     const cli = resolve()
     if (cli === '') return { status: 'not_running', readback_at: at, detail: null }
     let r = await run(cli, ['status'], STATUS_TIMEOUT_MS)
@@ -318,7 +308,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
     await run(cli, ['connect'], spawnTimeoutMs)
     // An exit code proves nothing; only a fresh readback confirms the state.
     for (let i = 0; i < POLL_TRIES; i++) {
-      if (i > 0) await sleep(POLL_MS)
+      if (i > 0) await delay(POLL_MS)
       const reply = await status(true)
       if (reply.status === 'connected') return true
     }
@@ -331,7 +321,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
     await run(cli, ['disconnect'], spawnTimeoutMs)
     let dead = 0
     for (let i = 0; i < POLL_TRIES; i++) {
-      if (i > 0) await sleep(POLL_MS)
+      if (i > 0) await delay(POLL_MS)
       const reply = await status(true)
       if (reply.status === 'disconnected') return true
       if (reply.status === 'not_running' || reply.status === 'unknown') dead++
@@ -352,7 +342,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
   }
 
   const egress = async (): Promise<Egress> => {
-    const at = nowIso()
+    const at = stamp()
     const empty: Egress = { ip: null, prefix: null, warp: false, at }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TRACE_TIMEOUT_MS)
@@ -401,13 +391,13 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
         sawPrefix = (await egress()).prefix ?? sawPrefix
         continue
       }
-      await sleep(SETTLE_MS)
+      await delay(SETTLE_MS)
       if (!(await connectWithin(ROTATE_TIMEOUT_MS))) {
         log.warn('warp', `rotation ${attempts}: reconnect not confirmed`)
         continue
       }
       for (let probe = 0; probe < PROBE_TRIES; probe++) {
-        await sleep(PROBE_GAP_MS)
+        await delay(PROBE_GAP_MS)
         const live = (await status(true)).status === 'connected'
         const seen = (await egress()).prefix
         if (seen !== null) sawPrefix = seen
@@ -424,7 +414,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
       // The last attempt may have failed before reconnecting. One last connect
       // is what keeps a rotation from ending with the machine offline.
       if (await connectWithin(ROTATE_TIMEOUT_MS)) {
-        await sleep(SETTLE_MS)
+        await delay(SETTLE_MS)
         const seen = (await egress()).prefix
         if (seen !== null && !avoid.has(seen)) {
           log.info('warp', `rotation recovered a fresh ${seen} after ${attempts} attempt(s)`)

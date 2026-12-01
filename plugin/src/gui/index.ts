@@ -1,13 +1,13 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { Command, MenuItem, Panel, Plugin, Slot } from '@opencode/plugin/gui'
-import { Cooly } from './ipc'
+import { Control } from './ipc'
 import { main } from './main'
 import {
   act,
   headerView,
   laneMode,
   mountPanel,
-  type CoolyClient,
+  type ProxyClient,
   type Live,
 } from './view'
 
@@ -19,9 +19,9 @@ interface SetupContext {
   sessions?: { current(): unknown }
 }
 
-const PANEL_ID = 'cooly'
+const PANEL_ID = 'proxy'
 const TAB_ID = 'status'
-const tab = { id: TAB_ID, title: 'cooly', closable: 'hover' as const }
+const tab = { id: TAB_ID, title: 'Proxy', closable: 'hover' as const }
 
 function panelKey(c: SetupContext): string {
   return `${c.id ?? PANEL_ID}:${TAB_ID}`
@@ -35,7 +35,7 @@ function openPanel(c: SetupContext): void {
 
 function setup(ctx: unknown): void {
   const c = ctx as SetupContext
-  const use = c.use<CoolyClient>(Cooly)
+  const use = c.use<ProxyClient>(Control)
   const open = () => openPanel(c)
 
   c.add(Panel, {
@@ -53,7 +53,7 @@ function setup(ctx: unknown): void {
     return {
       menu: 'session.panel',
       id: PANEL_ID,
-      title: 'cooly',
+      title: 'Proxy',
       description: 'WARP lane status',
       icon: 'server',
       keybind: `${c.id ?? PANEL_ID}.open`,
@@ -71,7 +71,7 @@ function setup(ctx: unknown): void {
 
   c.add(Command, () => ({
     id: 'open',
-    title: 'cooly: open the panel',
+    title: 'Proxy: open the panel',
     description: 'Show the WARP lane status and controls',
     keywords: 'warp lane proxy rotate repair panel',
     section: 'session',
@@ -81,7 +81,7 @@ function setup(ctx: unknown): void {
 
   c.add(Command, () => ({
     id: 'repair',
-    title: 'cooly: repair the lane',
+    title: 'Proxy: repair the lane',
     description: 'Rebind listeners and reconnect WARP',
     keywords: 'warp lane proxy rotate repair',
     featured: true,
@@ -90,7 +90,7 @@ function setup(ctx: unknown): void {
 
   c.add(Command, () => ({
     id: 'rotate',
-    title: 'cooly: rotate the egress',
+    title: 'Proxy: rotate the egress',
     description: 'Ask WARP for a fresh /64 now',
     keywords: 'warp lane proxy rotate fresh',
     run: () => void act(use, { action: 'rotate_now' }),
@@ -98,7 +98,7 @@ function setup(ctx: unknown): void {
 
   c.add(Command, () => ({
     id: 'direct',
-    title: 'cooly: switch direct or lane',
+    title: 'Proxy: switch direct or lane',
     description: 'Stop or resume the lane without leaving OpenCode',
     keywords: 'warp lane proxy direct resume stop',
     run: () => void act(use, { action: laneMode() === 'bypass' ? 'resume_now' : 'stop_lane' }),

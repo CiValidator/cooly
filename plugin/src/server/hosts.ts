@@ -1,7 +1,7 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 
 import { readFileSync } from 'node:fs'
-
+import { isRecord } from '../shared/util'
 // Provider and OpenCode hosts are kept out of the listener by default, so a
 // provider request can never depend on the lane. Strict removes them from this
 // list on purpose, which is what lets the gate refuse instead.
@@ -15,10 +15,6 @@ const BUILTIN_PROVIDER_HOSTS: readonly string[] = [
 // The egress trace never depends on the lane, in strict mode either.
 const TRACE_HOSTS: readonly string[] = ['www.cloudflare.com', 'cloudflare.com']
 const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '41987', '41988']
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function sorted(values: string[]): string[] {
   return [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))

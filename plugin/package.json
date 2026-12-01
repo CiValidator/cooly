@@ -1,8 +1,8 @@
 {
-  "name": "cooly",
+  "name": "proxy",
   "version": "0.1.0",
   "private": true,
-  "description": "OpenCode GUI plugin for the cooly WARP lane. One bundle exports the renderer panel setup and the Electron main helpers.",
+  "description": "OpenCode GUI plugin for the Proxy WARP lane. One bundle exports the renderer panel setup and the Electron main helpers.",
   "main": "./dist/server.js",
   "exports": {
     ".": "./dist/server.js",
@@ -11,8 +11,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "lint": "tsc --noEmit",
-    "test": "node --test"
+    "lint": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

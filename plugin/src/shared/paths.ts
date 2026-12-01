@@ -5,7 +5,7 @@
  */
 declare const require: (id: string) => unknown
 
-const APP_DIR = 'cooly'
+const APP_DIR = 'Proxy'
 
 function node<T>(id: string): T {
   return (require as (name: string) => T)(id)
@@ -29,36 +29,24 @@ function localAppData(): string {
   return joinPath(home(), 'AppData', 'Local')
 }
 
-export function coolyRoot(): string {
+export function proxyRoot(): string {
   return joinPath(localAppData(), APP_DIR)
 }
 
 export function tokenPath(): string {
-  return joinPath(coolyRoot(), 'token')
-}
-
-export function statePath(): string {
-  return joinPath(coolyRoot(), 'state.json')
+  return joinPath(proxyRoot(), 'token')
 }
 
 export function journalPath(): string {
-  return joinPath(coolyRoot(), 'journal.json')
-}
-
-export function changesPath(): string {
-  return joinPath(coolyRoot(), 'changes.md')
+  return joinPath(proxyRoot(), 'journal.json')
 }
 
 export function logsDir(): string {
-  return joinPath(coolyRoot(), 'logs')
+  return joinPath(proxyRoot(), 'logs')
 }
 
 export function laneLogPath(): string {
   return joinPath(logsDir(), 'lane.log')
-}
-
-export function launcherLogPath(): string {
-  return joinPath(logsDir(), 'launcher.log')
 }
 
 /**

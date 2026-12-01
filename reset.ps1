@@ -33,7 +33,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-$resetMutex = New-Object System.Threading.Mutex($false, 'Local\cooly-reset')
+$resetMutex = New-Object System.Threading.Mutex($false, 'Local\proxy-reset')
 $haveMutex = $false
 try { $haveMutex = $resetMutex.WaitOne(0) }
 catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
@@ -43,8 +43,9 @@ if (-not $haveMutex) {
 }
 
 $script:problems = New-Object System.Collections.Generic.List[string]
-$root   = Join-Path $env:LOCALAPPDATA 'cooly'
-$history = Join-Path $env:LOCALAPPDATA 'cooly-history'
+$root   = Join-Path $env:LOCALAPPDATA 'Proxy'
+$legacyRoot = Join-Path $env:LOCALAPPDATA 'cooly'
+$history = Join-Path $env:LOCALAPPDATA 'Proxy-history'
 $legacy = Join-Path $env:LOCALAPPDATA 'opencode-unlimited'
 $config = Join-Path $env:USERPROFILE '.config\opencode'
 
@@ -186,16 +187,18 @@ $proxyKeyNames = @(
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'
 )
 
-Write-Host 'cooly reset'
+Write-Host 'Proxy reset'
 if ($DryRun) { Write-Host 'mode: dry run (nothing will change)' } else { Write-Host 'mode: live' }
 Write-Host ('product folder: ' + $root)
 Write-Host ('legacy folder : ' + $legacy)
+Write-Host ('old product  : ' + $legacyRoot)
 Write-Host ('history folder: ' + $history)
 
 Write-Section 'environment'
 if (Test-Admin) { Write-Ok 'running elevated' } else { Write-Skip 'not elevated (only legacy cleanup needs it)' }
 if (Test-Path $root)   { Write-Ok 'product folder present' }   else { Write-Skip 'product folder absent' }
 if (Test-Path $legacy) { Write-Ok 'legacy folder present' }    else { Write-Skip 'legacy folder absent' }
+if (Test-Path $legacyRoot) { Write-Ok 'previous product folder present' } else { Write-Skip 'previous product folder absent' }
 $warp = Get-WarpCli
 if ($warp) { Write-Ok ('warp-cli: ' + $warp) } else { Write-Skip 'warp-cli not found' }
 
@@ -221,9 +224,9 @@ if ($runningOpenCode.Count -eq 0) {
 }
 
 Write-Section 'stop our processes'
-$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
+$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { @('proxy', 'cooly') -contains $_.ProcessName.ToLower() })
 if ($ours.Count -eq 0) {
-    Write-Skip 'no cooly process is running'
+    Write-Skip 'no Proxy or cooly process is running'
 } else {
     if (Test-OpenCodeRunning) {
         Write-Note 'OpenCode is running; the launcher holds it in a kill-on-close job, so stopping the launcher ends OpenCode too'
@@ -236,16 +239,16 @@ if ($ours.Count -eq 0) {
         if (Test-ReaperProcess $proc.Id) { $reapers += $proc } else { $launchers += $proc }
     }
     if ($launchers.Count -eq 0) {
-        Write-Skip 'no cooly launcher is running'
+        Write-Skip 'no Proxy launcher is running'
     } else {
-        Invoke-Step ('stop ' + $launchers.Count + ' cooly launcher process(es)') {
+        Invoke-Step ('stop ' + $launchers.Count + ' Proxy launcher process(es)') {
             foreach ($proc in $launchers) { Stop-OurProcess $proc 'launcher' }
         }
     }
     if ($reapers.Count -eq 0) {
-        Write-Skip 'no cooly reaper is running'
+        Write-Skip 'no Proxy reaper is running'
     } else {
-        Invoke-Step ('stop ' + $reapers.Count + ' cooly reaper process(es)') {
+        Invoke-Step ('stop ' + $reapers.Count + ' Proxy reaper process(es)') {
             foreach ($proc in $reapers) { Stop-OurProcess $proc 'reaper' }
         }
     }
@@ -253,7 +256,12 @@ if ($ours.Count -eq 0) {
 
 Write-Section 'plugin registration'
 $configFile  = Join-Path $config 'opencode.json'
-$pluginEntry = (Join-Path $config 'plugin\cooly').Replace('\', '/').TrimEnd('/')
+$pluginEntries = @(
+    ((Join-Path $config 'plugin\proxy').Replace('\', '/').TrimEnd('/')),
+    ((Join-Path $config 'plugins\proxy').Replace('\', '/').TrimEnd('/')),
+    ((Join-Path $config 'plugin\cooly').Replace('\', '/').TrimEnd('/')),
+    ((Join-Path $config 'plugins\cooly').Replace('\', '/').TrimEnd('/'))
+)
 Compare-Baseline 'opencode.json' $configFile
 if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     Write-Skip 'opencode.json absent; no plugin entry to remove'
@@ -264,7 +272,7 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     $configDoc = $null
     if ($configRaw) {
         try { $configDoc = $configRaw | ConvertFrom-Json -ErrorAction Stop }
-        catch { Write-Warn ($configFile + ' is not plain JSON; remove the cooly entry by hand') }
+        catch { Write-Warn ($configFile + ' is not plain JSON; remove its plugin entry by hand') }
     }
     if ($null -ne $configDoc) {
         $kept = @()
@@ -273,17 +281,17 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
             $target = $null
             if ($item -is [string]) { $target = $item }
             elseif ($null -ne $item.package) { $target = [string]$item.package }
-            if ($null -ne $target -and $target.Replace('\', '/').TrimEnd('/') -ieq $pluginEntry) {
+            if ($null -ne $target -and (@($pluginEntries | Where-Object { $target.Replace('\', '/').TrimEnd('/') -ieq $_ }).Count -gt 0)) {
                 $found = $true
                 continue
             }
             if ($null -ne $item) { $kept += $item }
         }
         if (-not $found) {
-            Write-Skip 'no cooly entry in opencode.json'
+            Write-Skip 'no product plugin entry in opencode.json'
         } else {
-            Invoke-Step ('remove the cooly entry from ' + $configFile) {
-                $tmp = $configFile + '.cooly.tmp'
+            Invoke-Step ('remove the product plugin entry from ' + $configFile) {
+                $tmp = $configFile + '.proxy.tmp'
                 try {
                     # Cut the one string out of the array as text and leave the
                     # rest of the file alone; a ConvertTo-Json round trip would
@@ -306,20 +314,23 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
                         $i++
                     }
                     $inner = $configRaw.Substring($start, $i - $start)
-                    $pattern = '"' + [regex]::Escape($pluginEntry) + '"'
-                    $newInner = [regex]::Replace($inner, '\s*,\s*' + $pattern, '')
-                    $newInner = [regex]::Replace($newInner, $pattern + '\s*,\s*', '')
-                    $newInner = [regex]::Replace($newInner, $pattern, '')
+                    $newInner = $inner
+                    foreach ($entry in $pluginEntries) {
+                        $pattern = '"' + [regex]::Escape($entry) + '"'
+                        $newInner = [regex]::Replace($newInner, '\s*,\s*' + $pattern, '')
+                        $newInner = [regex]::Replace($newInner, $pattern + '\s*,\s*', '')
+                        $newInner = [regex]::Replace($newInner, $pattern, '')
+                    }
                     $next = $configRaw.Substring(0, $start) + $newInner + $configRaw.Substring($i)
                     $null = $next | ConvertFrom-Json -ErrorAction Stop
                     [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
-                    $swap = $configFile + '.cooly.bak'
+                    $swap = $configFile + '.proxy.bak'
                     [IO.File]::Replace($tmp, $configFile, $swap)
                     Remove-Item -LiteralPath $swap -Force -ErrorAction SilentlyContinue
-                    Write-Ok ('removed the cooly entry from ' + $configFile)
+                    Write-Ok ('removed the product plugin entry from ' + $configFile)
                 } catch {
                     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-                    Write-Warn ('could not remove the cooly entry: ' + $_.Exception.Message)
+                    Write-Warn ('could not remove the plugin entry: ' + $_.Exception.Message)
                 }
             }
         }
@@ -328,6 +339,8 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
 
 Write-Section 'installed plugin'
 $pluginDirs = @(
+    (Join-Path $config 'plugin\proxy'),
+    (Join-Path $config 'plugins\proxy'),
     (Join-Path $config 'plugin\cooly'),
     (Join-Path $config 'plugins\cooly')
 )
@@ -538,6 +551,7 @@ $shell = $null
 try { $shell = New-Object -ComObject WScript.Shell } catch { Write-Warn 'WScript.Shell unavailable; shortcuts will be left alone' }
 $shortcuts = @(
     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpenCode (unltd).lnk'),
+    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Proxy.lnk'),
     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\cooly.lnk'),
     (Join-Path $env:USERPROFILE 'Desktop\OpenCode (unltd).lnk')
 )
@@ -549,11 +563,11 @@ foreach ($shortcut in $shortcuts) {
         Invoke-Step ('remove shortcut ' + $shortcut) {
             try {
                 $target = $shell.CreateShortcut($shortcut).TargetPath
-                if ($target -and ([IO.Path]::GetFileName($target) -like 'cooly*')) {
+                if ($target -and (([IO.Path]::GetFileName($target) -like 'proxy*') -or ([IO.Path]::GetFileName($target) -like 'cooly*'))) {
                     Remove-Item $shortcut -Force -ErrorAction Stop
                     Write-Ok ('removed ' + $shortcut)
                 } else {
-                    Write-Warn ('shortcut does not point at cooly, left alone: ' + $shortcut)
+                    Write-Warn ('shortcut does not point at Proxy, left alone: ' + $shortcut)
                 }
             } catch {
                 Write-Warn ('could not remove shortcut ' + $shortcut)
@@ -652,6 +666,19 @@ if (Test-Path $legacy) {
     Write-Skip 'legacy folder already absent'
 }
 
+if (Test-Path $legacyRoot) {
+    Invoke-Step ('delete the previous product folder ' + $legacyRoot) {
+        try {
+            Remove-Item $legacyRoot -Recurse -Force -ErrorAction Stop
+            Write-Ok 'previous product folder deleted'
+        } catch {
+            Write-Warn ('could not delete ' + $legacyRoot + ': ' + $_.Exception.Message)
+        }
+    }
+} else {
+    Write-Skip 'previous product folder already absent'
+}
+
 Write-Section 'user PATH'
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $pathBeforeCount = 0
@@ -664,7 +691,7 @@ if ($userPath) {
         if (-not $_) { return $false }
         $lower = $_.ToLower()
         if ($lower -match 'opencode-unlimited\\bin') { return $false }
-        if ($lower -match 'cooly\\') { return $false }
+        if ($lower.StartsWith($root.ToLower()) -or $lower.StartsWith($legacyRoot.ToLower())) { return $false }
         return $true
     })
     $removed = $parts.Count - $keep.Count
@@ -762,8 +789,8 @@ foreach ($port in 41987, 41988) {
 if ($listening.Count -eq 0) { Write-Ok 'ports 41987 and 41988 are free (the lane listener lives in the OpenCode plugin)' }
 else { Write-Warn ('still listening: ' + ($listening -join ', ') + '; the lane listener lives in the OpenCode plugin, so OpenCode is still running') }
 
-$remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'cooly*' })
-if ($remaining.Count -eq 0) { Write-Ok 'no cooly process remains' }
+$remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { @('proxy', 'cooly') -contains $_.ProcessName.ToLower() })
+if ($remaining.Count -eq 0) { Write-Ok 'no product process remains' }
 else { Write-Warn ('process still running: ' + (($remaining | ForEach-Object { $_.ProcessName }) -join ', ')) }
 
 $statusAfter = Get-WarpStatus (Get-WarpCli)

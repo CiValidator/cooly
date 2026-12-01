@@ -2,7 +2,7 @@
 
 This file is the contract between three actors and nothing else:
 
-- the **launcher**, `cooly.exe`, a small Go binary. It takes the single-instance
+- the **launcher**, `proxy.exe`, a small Go binary. It takes the single-instance
   mutex, writes the journal, connects WARP, writes the control token, sets the
   proxy environment for OpenCode only, starts OpenCode Desktop, waits for it,
   then disconnects WARP and closes the session. It listens on nothing and has no
@@ -12,7 +12,7 @@ This file is the contract between three actors and nothing else:
   control API), every `warp-cli` call, every probe, rotation, `state.json` and
   `lane.log`.
 - the **GUI plugin**, TypeScript in the OpenCode desktop app. It renders the
-  panel and the composer pill, reads the token, and calls the control API. It
+  panel, reads the token, and calls the control API. It
   never binds, spawns, kills or writes a state file.
 
 Only the server plugin acts. The other two are clients with different
@@ -58,13 +58,13 @@ binding a second one, and the lane stops only when the last copy unloads.
 The launcher writes a control token to
 
 ```
-%LOCALAPPDATA%\cooly\token
+%LOCALAPPDATA%\Proxy\token
 ```
 
 before it starts OpenCode, and deletes it when the session ends. The file
 contains exactly 64 lowercase hexadecimal characters (32 random bytes) followed
 by a single trailing newline. No prefix, no JSON, no expiry. The file inherits
-the default `%LOCALAPPDATA%` ACL; cooly does not change it, and the launcher
+the default `%LOCALAPPDATA%` ACL; Proxy does not change it, and the launcher
 removes the file at session end.
 
 Every request to `41988` must carry
@@ -587,7 +587,7 @@ Writing rules that the recovery layers depend on:
 
 ## 11. Who reads what, and when
 
-- **Launcher, at start:** takes `Local\cooly-lane`, waits up to 20 s for a reaper
+- **Launcher, at start:** takes `Local\proxy-lane`, waits up to 20 s for a reaper
   from a previous session, reads the journal and kills a recorded leaked daemon
   that still matches PID, image and start time, disconnects WARP if the last
   journal entry was not clean, writes a fresh journal generation, reads
@@ -616,7 +616,7 @@ Writing rules that the recovery layers depend on:
 
 ## 12. Launcher process contract
 
-`cooly.exe` has no API, no listener and no JSON. It accepts:
+`proxy.exe` has no API, no listener and no JSON. It accepts:
 
 | Flag | Meaning |
 | --- | --- |
@@ -639,12 +639,12 @@ Any other non-zero exit is a start refusal, and the reason is in `launcher.log`.
 
 One lane per user: one launcher, one `41987`, one `41988`, one job object. A
 second launcher exits `2` without touching the running lane. Its own process id
-is written to `%LOCALAPPDATA%\cooly\launcher.pid` so that message can name a real
+is written to `%LOCALAPPDATA%\Proxy\launcher.pid` so that message can name a real
 pid even when the run has no other state.
 
 ## 13. `lane.log` and retention
 
-Two writers, one format, both under `%LOCALAPPDATA%\cooly\logs`:
+Two writers, one format, both under `%LOCALAPPDATA%\Proxy\logs`:
 
 - `lane.log`, written by the server plugin, component `lane`, `proxy`, `warp`,
   `guard`, `control`, `repair`, `resume`, `changes`.
@@ -690,7 +690,7 @@ For the avoidance of doubt, because the old lane failed by adding these:
 - No second executable beyond the launcher. The plugin process is
   `opencode-cli.exe`; there is no separate proxy, daemon, tray app or service.
 - No endpoint starts a lane. The panel can stop, resume, repair and rotate. The
-  lane is a plugin, so it exists whenever OpenCode runs; only `cooly.exe` adds a
+  lane is a plugin, so it exists whenever OpenCode runs; only `proxy.exe` adds a
   journal, and so only it can promise a disconnect at session end.
 - No endpoint accepts a shell command, a program name, a URL to fetch, a file
   path to write, or a PID to kill as caller-supplied data. `warp_launch` is one
@@ -705,7 +705,7 @@ For the avoidance of doubt, because the old lane failed by adding these:
 ## 15. Install layout
 
 The plugin loads from a directory, so the install is a copy and nothing else.
-`%USERPROFILE%\.config\opencode\plugin\cooly\` holds exactly two files:
+`%USERPROFILE%\.config\opencode\plugin\proxy\` holds exactly two files:
 
 | File | Built from | Loaded as |
 | --- | --- | --- |
@@ -725,22 +725,22 @@ the global `opencode.json(c)`, so `install\install.ps1` adds one entry to that
 file's `plugins` array:
 
 ```json
-"plugins": ["C:/Users/<name>/.config/opencode/plugin/cooly"]
+"plugins": ["C:/Users/<name>/.config/opencode/plugin/proxy"]
 ```
 
 The edit keeps every other key and every other plugin, uses an atomic replace,
 and is skipped when the entry is already present. It is the only config edit the
-install makes; the entry is what makes the panel, pill and commands appear. A
+install makes; the entry is what makes the panel and the commands appear. A
 file that is JSONC with comments is left untouched, with one warning naming the
 line to add by hand: the lane still works, but its GUI stays hidden. The reset
-removes exactly that entry and leaves the rest of the file as it is.
+removes that entry, including one under the previous product name, and leaves the rest of the file as it is.
 
 The loader scans both `<config>\plugin\` and `<config>\plugins\`. Installing
 under both names would load the lane twice and the second bind fails, so exactly
 one of the two must exist. `install\install.ps1` writes the first and warns when
 the second is present. `reset.ps1` removes both.
 
-`%LOCALAPPDATA%\cooly\cooly.exe` is the launcher. Nothing is added to
+`%LOCALAPPDATA%\Proxy\proxy.exe` is the launcher. Nothing is added to
 `cli.json` or `service.json`: the lane's only config touch is that one plugin
 entry.
 
@@ -753,7 +753,7 @@ reads those hashes only to report a later hand edit; it never restores a config.
 
 ## 16. `changes.md`
 
-`%LOCALAPPDATA%\cooly\changes.md` is the audit trail for every effect outside the
+`%LOCALAPPDATA%\Proxy\changes.md` is the audit trail for every effect outside the
 product folder. It is append only: no line is ever rewritten or removed.
 
 One entry per line, JSON, the ten fields in this order every time:
@@ -787,11 +787,11 @@ single append. At 1 MB the file is renamed to `changes-<UTC>.md` and a fresh one
 starts; rotations are never deleted by the product.
 
 `reset.ps1` copies the live file and every `changes-*.md` rotation to
-`%LOCALAPPDATA%\cooly-history\` before deleting the product folder, taking the
+`%LOCALAPPDATA%\Proxy-history\` before deleting the product folder, taking the
 same `changes.lock` first, and `-KeepLogs` keeps them in place instead. The reset
 appends one `actor: reset` entry, `phase: end`, to that preserved copy: the same
 one-line JSON shape with the ten fields in order, so a reader never meets a
-different format. Nothing deletes `cooly-history`; it is the surviving record.
+different format. Nothing deletes `Proxy-history`; it is the surviving record.
 
 The reset refuses to run while `opencode-cli`, `opencode-pty` or `OpenCode` is
 running, unless `-Force` is passed, because the lane and the journal belong to

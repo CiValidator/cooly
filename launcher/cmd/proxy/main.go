@@ -1,6 +1,6 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 
-// Command cooly is the launcher: it owns the session, the job object and the
+// Command Proxy is the launcher: it owns the session, the job object and the
 // reaper. It never proxies traffic and never starts a second product process.
 package main
 
@@ -30,8 +30,8 @@ import (
 const (
 	version = "0.1.0"
 
-	laneMutex   = `Local\cooly-lane`
-	reaperMutex = `Local\cooly-reaper`
+	laneMutex   = `Local\proxy-lane`
+	reaperMutex = `Local\proxy-reaper`
 
 	reaperWait    = 20 * time.Second
 	sessionWindow = 20 * time.Second
@@ -48,7 +48,7 @@ const (
 )
 
 func main() {
-	fs := flag.NewFlagSet("cooly", flag.ContinueOnError)
+	fs := flag.NewFlagSet("Proxy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	showVersion := fs.Bool("version", false, "print version and exit")
 	level := fs.String("log-level", "info", "debug, info, warn or error")
@@ -71,7 +71,7 @@ func main() {
 func runLauncher(level, openCodePath string, noLaunch bool) int {
 	release, already, err := win.Acquire(laneMutex)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cooly:", err)
+		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
 	defer release()
@@ -86,12 +86,12 @@ func runLauncher(level, openCodePath string, noLaunch bool) int {
 	}
 
 	if err := config.EnsureDir(); err != nil {
-		fmt.Fprintln(os.Stderr, "cooly:", err)
+		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
 	log, err := logging.New(config.LogDirPath(), level, "launcher")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "cooly:", err)
+		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
 	defer log.Close()
@@ -100,6 +100,11 @@ func runLauncher(level, openCodePath string, noLaunch bool) int {
 	}
 	defer config.RemovePID()
 	log.Infof("launcher started pid=%d version=%s", os.Getpid(), version)
+	if copied, err := config.MigrateLegacy(); err != nil {
+		log.Warnf("old change log not carried over: %v", err)
+	} else if copied {
+		log.Infof("old change log carried over into %s", config.Dir())
+	}
 
 	if openCodePath == "" {
 		openCodePath = config.DefaultOpenCodePath()
@@ -481,7 +486,7 @@ func runReaper(launcherPID int, level string) int {
 	}
 	defer release()
 	if already {
-		fmt.Fprintln(os.Stderr, "cooly: reaper already running")
+		fmt.Fprintln(os.Stderr, "Proxy: reaper already running")
 		return exitOK
 	}
 	if err := config.EnsureDir(); err != nil {

@@ -24,7 +24,7 @@ await build({
   format: 'esm',
   outfile: join(root, 'dist', 'server.js'),
   packages: 'external',
-  define: { __COOLY_VERSION__: JSON.stringify(pkg.version) },
+  define: { __PROXY_VERSION__: JSON.stringify(pkg.version) },
 })
 
 // The desktop evaluates one CommonJS file and reads a default-exported
@@ -36,5 +36,5 @@ await build({
   jsx: 'automatic',
   outfile: join(root, 'dist', 'gui.cjs'),
   external: ['electron', 'react', 'react/jsx-runtime', '@opencode/plugin/gui', '@opencode/plugin/gui/main', 'effect'],
-  define: { __COOLY_VERSION__: JSON.stringify(pkg.version) },
+  define: { __PROXY_VERSION__: JSON.stringify(pkg.version) },
 })

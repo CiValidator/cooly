@@ -1,6 +1,6 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { call } from './api'
-import { Cooly } from './ipc'
+import { Control } from './ipc'
 
 /**
  * Electron main. It holds no lane state: the listener and the control API live
@@ -28,7 +28,7 @@ export function main(ctx: unknown): void {
     return JSON.stringify(result.body)
   }
 
-  c?.provide?.(Cooly, {
+  c?.provide?.(Control, {
     health: () => json('/health', 'GET'),
     warp: () => json('/warp', 'GET'),
     log: () => json('/log', 'GET'),

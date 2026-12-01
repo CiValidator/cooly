@@ -2,7 +2,7 @@
 
 import { formatDuration, isValidSeconds, parseDuration } from '../shared/duration'
 
-export interface CoolyClient {
+export interface ProxyClient {
   health(): Promise<string>
   warp(): Promise<string>
   log(): Promise<string>
@@ -10,7 +10,7 @@ export interface CoolyClient {
 }
 
 export type Live<T> = { status: string; value?: T }
-export type UseCooly = () => Live<CoolyClient>
+export type UseProxy = () => Live<ProxyClient>
 export type OpenPanel = () => void
 
 interface IssueView {
@@ -62,10 +62,58 @@ let warp: WarpView = {}
 let logText = ''
 let message = ''
 let busy = false
-const mounted = new Map<() => void, HTMLElement>()
-let timer: ReturnType<typeof setInterval> | null = null
 let polling = false
-let lastPollAt = 0
+
+interface ViewEntry {
+  root: HTMLElement
+  use: UseProxy
+  paint: () => void
+  refresh: () => void
+}
+
+interface ViewRegistry {
+  views: Map<HTMLElement, ViewEntry>
+  timer: ReturnType<typeof setInterval> | null
+}
+
+const VIEWS_SLOT = Symbol.for('proxy.gui.views')
+
+/**
+ * A plugin rebuild evaluates this module again while roots from the previous
+ * copy may still be attached. The registry and its one timer live on the
+ * process, so a new copy reuses them instead of adding a duplicate poller.
+ */
+function views(): ViewRegistry {
+  const host = globalThis as unknown as Record<symbol, unknown>
+  const value = host[VIEWS_SLOT]
+  if (typeof value === 'object' && value !== null) {
+    const shared = value as ViewRegistry
+    if (shared.views instanceof Map) return shared
+  }
+  const created: ViewRegistry = { views: new Map(), timer: null }
+  host[VIEWS_SLOT] = created
+  return created
+}
+
+/** A root that left the document must not be polled or painted again. */
+function prune(registry: ViewRegistry): void {
+  for (const root of registry.views.keys()) {
+    if (!root.isConnected) registry.views.delete(root)
+  }
+}
+
+/** The entry registered last is the one still connected to the live bridge. */
+function latest(registry: ViewRegistry): ViewEntry | null {
+  let found: ViewEntry | null = null
+  for (const entry of registry.views.values()) found = entry
+  return found
+}
+
+function repaint(): void {
+  const registry = views()
+  prune(registry)
+  for (const entry of registry.views.values()) entry.paint()
+}
 
 function parse<T>(text: string): T | null {
   try {
@@ -83,14 +131,13 @@ function warpLabel(status: string | undefined): string {
   return status ?? 'unknown'
 }
 
-async function poll(use: UseCooly): Promise<void> {
-  lastPollAt = Date.now()
+async function poll(use: UseProxy): Promise<void> {
   if (polling) return
   const live = use()
   if (live.status !== 'active' || !live.value) {
     health = {}
     warp = {}
-    for (const paint of mounted.keys()) paint()
+    repaint()
     return
   }
   polling = true
@@ -105,18 +152,18 @@ async function poll(use: UseCooly): Promise<void> {
   } finally {
     polling = false
   }
-  for (const paint of mounted.keys()) paint()
+  repaint()
 }
 
-function refresh(use: UseCooly): void {
+function refresh(use: UseProxy): void {
   void poll(use)
 }
 
-async function post(use: UseCooly, body: Record<string, unknown>): Promise<void> {
+async function post(use: UseProxy, body: Record<string, unknown>): Promise<void> {
   const live = use()
   if (live.status !== 'active' || !live.value) return
   busy = true
-  for (const paint of mounted.keys()) paint()
+  repaint()
   try {
     const reply = await live.value.control(JSON.stringify(body))
     const parsed = parse<{ message?: string; detail?: string; error?: string }>(reply)
@@ -159,17 +206,17 @@ function explain<T extends HTMLElement>(el: T, text: string): T {
 }
 
 /** The panel is plain DOM: no JSX, so the bundle needs no second UI runtime. */
-export function mountPanel(use: UseCooly): HTMLElement {
+export function mountPanel(use: UseProxy): HTMLElement {
   const doc = document
   const root = doc.createElement('div')
-  root.setAttribute('data-component', 'cooly-panel')
+  root.setAttribute('data-component', 'proxy-panel')
   root.style.cssText =
     'display: flex; flex-direction: column; gap: 6px; padding: 12px; font-size: 12px; line-height: 1.45; position: relative;'
 
   const title = doc.createElement('div')
   title.style.cssText = 'display: flex; align-items: center; gap: 8px;'
   const name = doc.createElement('span')
-  name.textContent = 'cooly'
+  name.textContent = 'Proxy'
   name.style.cssText = 'font-size: 13px; font-weight: 600; letter-spacing: 0.02em;'
   const badge = doc.createElement('span')
   badge.style.cssText =
@@ -207,7 +254,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     const seconds = parseDuration(timedInput.value)
     if (!isValidSeconds(seconds)) {
       message = 'timed rotate needs 60 s to 24 h'
-      for (const paint of mounted.keys()) paint()
+      repaint()
       return
     }
     void post(use, { action: 'auto_rotate', on: true, seconds })
@@ -243,7 +290,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
   // One tooltip for the whole panel; rows are rebuilt every few seconds, so the
   // listeners live on the root and read the hint off whatever is under the mouse.
   const tip = doc.createElement('div')
-  tip.setAttribute('data-component', 'cooly-tip')
+  tip.setAttribute('data-component', 'proxy-tip')
   tip.style.cssText =
     'position: absolute; z-index: 9999; display: none; max-width: min(260px, 70%); padding: 6px 9px; border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: normal; background: rgba(24,24,27,0.97); color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 6px 20px rgba(0,0,0,0.4); pointer-events: none;'
   root.append(tip)
@@ -339,8 +386,8 @@ export function mountPanel(use: UseCooly): HTMLElement {
       paintBadge('off', 'off')
       add(
         'lane',
-        'launch OpenCode through cooly',
-        'The lane is not answering, which normally means OpenCode was started directly instead of through cooly.exe.',
+        'launch OpenCode through Proxy',
+        'The lane is not answering, which normally means OpenCode was started directly instead of through proxy.exe.',
       )
       messageLine.textContent = message
       return
@@ -368,7 +415,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     )
     add(
       'listen',
-      `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`,
+      `${health.listen?.proxy || '-'} Â· ${health.listen?.control || '-'}`,
       'Two addresses that exist only on this computer. The first carries model traffic; the second is how this panel talks to the lane. Empty means the lane is not listening.',
     )
     add(
@@ -378,7 +425,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     )
     add(
       'rotation',
-      `${health.rotation_count ?? 0} fresh · ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`,
+      `${health.rotation_count ?? 0} fresh Â· ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`,
       'How many times the lane has asked WARP for a fresh address, and what the last ask did. idle means nothing has been asked yet in this session.',
     )
     add(
@@ -539,7 +586,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
           })
           .catch((err: unknown) => {
             message = err instanceof Error ? err.message : 'diagnostics failed'
-            for (const paint of mounted.keys()) paint()
+            repaint()
           })
       },
     ),
@@ -547,7 +594,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
       if (logText === '') return
       void navigator.clipboard?.writeText(logText)
       message = 'log copied'
-      for (const paint of mounted.keys()) paint()
+      repaint()
     }),
   )
 
@@ -556,22 +603,29 @@ export function mountPanel(use: UseCooly): HTMLElement {
   return root
 }
 
-/** One timer for every mounted surface; the first subscriber starts it, and it
- * stops once no mounted element is still attached to the document.
+/** One timer for every mounted surface. The registry is shared across plugin
+ * reloads, so the newest entry drives the refresh and every entry keeps its own
+ * bridge: an old panel is never painted through a newer, or dead, one.
  */
-function subscribe(paint: () => void, use: UseCooly, root: HTMLElement): void {
-  mounted.set(paint, root)
-  if (timer) return
-  timer = setInterval(() => {
-    for (const [fn, el] of mounted) {
-      if (!el.isConnected) mounted.delete(fn)
-    }
-    if (mounted.size === 0 && timer !== null) {
-      clearInterval(timer)
-      timer = null
+function subscribe(paint: () => void, use: UseProxy, root: HTMLElement): void {
+  const registry = views()
+  prune(registry)
+  // Re-registering the same root replaces its entry in place, never adds one.
+  registry.views.delete(root)
+  registry.views.set(root, { root, use, paint, refresh: () => refresh(use) })
+  if (registry.timer) return
+  registry.timer = setInterval(() => {
+    const shared = views()
+    prune(shared)
+    const entry = latest(shared)
+    if (!entry) {
+      if (shared.timer !== null) {
+        clearInterval(shared.timer)
+        shared.timer = null
+      }
       return
     }
-    refresh(use)
+    entry.refresh()
   }, REFRESH_MS)
   refresh(use)
 }
@@ -588,17 +642,17 @@ export { post as act }
 /** `session.header`: one short line the user sees while working, without opening
  * the side panel. It follows the same poll as the panel.
  */
-export function headerView(use: UseCooly, open?: OpenPanel): HTMLElement {
+export function headerView(use: UseProxy, open?: OpenPanel): HTMLElement {
   const doc = document
   const root = doc.createElement('span')
-  root.setAttribute('data-component', 'cooly-header')
+  root.setAttribute('data-component', 'proxy-header')
   root.style.cssText = 'font-size: 11px; opacity: 0.8; white-space: nowrap; cursor: pointer;'
   if (open) root.onclick = () => open()
 
   const paint = (): void => {
     const live = use()
     if (live.status !== 'active') {
-      root.textContent = 'cooly off'
+      root.textContent = 'Proxy off'
       return
     }
     const bypass = health.state === 'bypass' || health.mode === 'bypass'
@@ -606,78 +660,14 @@ export function headerView(use: UseCooly, open?: OpenPanel): HTMLElement {
     const tunnels = health.tunnels ?? 0
     const rotations = health.rotation_count ?? 0
     root.textContent = bypass
-      ? 'cooly direct'
+      ? 'Proxy direct'
       : failing
-        ? `cooly failing${tunnels > 0 ? ` · ${tunnels} live` : ''}`
-        : `cooly lane · ${rotations}`
-    root.title = `WARP ${warp.status ?? 'unknown'} · ${health.listen?.proxy || '-'} · click to open`
+        ? `Proxy failing${tunnels > 0 ? ` Â· ${tunnels} live` : ''}`
+        : `Proxy lane Â· ${rotations}`
+    root.title = `WARP ${warp.status ?? 'unknown'} Â· ${health.listen?.proxy || '-'} Â· click to open`
   }
 
   paint()
   subscribe(paint, use, root)
   return root
-}
-
-export function pillView(
-  use: UseCooly,
-  open?: OpenPanel,
-): {
-  label: string
-  tone?: 'success' | 'warning' | 'danger'
-  title?: string
-  rows?: Array<{
-    id: string
-    label: string
-    detail?: string
-    tone?: 'success' | 'warning' | 'danger'
-    run?: OpenPanel
-  }>
-} {
-  // A lone pill has no timer, so it may be the only thing asking for data.
-  if (Date.now() - lastPollAt > REFRESH_MS) refresh(use)
-  const live = use()
-  if (live.status !== 'active') {
-    return {
-      label: 'cooly off',
-      tone: 'warning',
-      title: 'Launch OpenCode through cooly',
-      rows: open ? [{ id: 'open', label: 'Open cooly', detail: 'status & actions', run: open }] : undefined,
-    }
-  }
-  const state = health.state ?? 'unknown'
-  const waiting = health.resume?.pending ?? 0
-  const failing = (health.failures ?? 0) >= 3
-  const tone = state === 'bypass' || health.mode === 'bypass' ? 'warning' : failing ? 'danger' : 'success'
-  const label =
-    state === 'bypass' || health.mode === 'bypass'
-      ? 'cooly direct'
-      : failing
-        ? 'cooly failing'
-        : 'cooly lane'
-  const rows: Array<{
-    id: string
-    label: string
-    detail?: string
-    tone?: 'success' | 'warning' | 'danger'
-    run?: OpenPanel
-  }> = []
-  // Every pill click opens this menu, so the panel needs a row of its own.
-  if (open) rows.push({ id: 'open', label: 'Open cooly', detail: 'status & actions', run: open })
-  for (const issue of (health.issues ?? []).slice(0, 4)) {
-    rows.push({
-      id: issue.id ?? issue.title ?? 'issue',
-      label: issue.title ?? issue.id ?? 'issue',
-      detail: issue.fix_label,
-      tone: issue.level === 'bad' ? 'danger' : issue.level === 'warn' ? 'warning' : undefined,
-    })
-  }
-  if (waiting > 0) {
-    rows.push({ id: 'chats', label: `${waiting} chat(s) waiting`, detail: 'a fresh block resumes them', tone: 'warning' })
-  }
-  return {
-    label,
-    tone,
-    title: `WARP ${warp.status ?? 'unknown'} · ${health.tunnels ?? 0} tunnel(s) · ${health.rotation_count ?? 0} rotation(s)`,
-    rows: rows.length === 0 ? undefined : rows,
-  }
 }

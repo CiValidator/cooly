@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join } from 'node:path'
-import { CONTROL_PORT, PROXY_PORT } from '../shared/contract'
+import { CONTROL_PORT, FIX_IDS, PROXY_PORT } from '../shared/contract'
 import type {
   ControlReply,
   FixId,
@@ -17,7 +17,7 @@ import type {
   StateFile,
 } from '../shared/contract'
 import type { Logger } from '../shared/log'
-import { stamp } from '../shared/log'
+import { delay, stamp } from '../shared/util'
 import { createControl, type ControlHandle } from './control'
 import type { LaneController } from './actions'
 import { createProxy, type ProxyHandle } from './proxy'
@@ -96,24 +96,6 @@ const FIX_LABEL: Record<FixId, string> = {
   open_warp_app: 'Open the WARP app',
 }
 
-const FIX_ORDER: readonly FixId[] = [
-  'restart_proxy',
-  'rebind_port',
-  'connect_warp',
-  'repair_warp',
-  'reroll_edge',
-  'refresh_config',
-  'restart_lane',
-  'open_warp_app',
-]
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref()
-  })
-}
-
 function tailOf(file: string, bytes: number): string {
   try {
     const text = readFileSync(file, 'utf8')
@@ -159,6 +141,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let repairTimer: ReturnType<typeof setInterval> | null = null
   let rotating = false
   let repairing = false
+  /** One probe at a time: the timer and a repair ladder can both ask. */
+  let probing = false
   let stopped = false
   /** A second OpenCode server whose ports another lane already owns. */
   let passive = false
@@ -443,6 +427,13 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       const id = changes.begin('bind lane listener', 'free', `127.0.0.1:${PROXY_PORT}`, `127.0.0.1:${PROXY_PORT}`, 'close the lane')
       try {
         await handle.listen()
+        if (stopped) {
+          // The lane ended while the bind was in flight; never leave a listener
+          // that no timer, environment or state record owns.
+          await handle.close().catch(() => {})
+          changes.end(id, 'failed', 'lane stopped during bind')
+          return false
+        }
         proxy = handle
         proxyAddr = `127.0.0.1:${handle.port}`
         o.log.info('proxy', `listening on ${proxyAddr} (${why})`)
@@ -460,21 +451,38 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   /** One place that binds the control port, so a rebind cannot forget the token. */
+  let openingControl: Promise<boolean> | null = null
+
   const openControl = async (): Promise<boolean> => {
     if (control) return true
-    ensureToken(tokenFile, o.log)
-    const handle = createControl({ tokenPath: tokenFile, lane: controller, log: o.log, version: o.version })
-    try {
-      await handle.listen()
-      control = handle
-      controlAddr = `127.0.0.1:${handle.port}`
-      return true
-    } catch (err) {
-      o.log.error('control', `bind failed: ${(err as Error).message}`)
-      control = null
-      controlAddr = ''
-      return false
-    }
+    // Two callers (auto-repair and a restart) must not race: the loser would
+    // otherwise close or overwrite the listener the winner just bound.
+    if (openingControl !== null) return openingControl
+    openingControl = (async () => {
+      ensureToken(tokenFile, o.log)
+      const handle = createControl({ tokenPath: tokenFile, lane: controller, log: o.log, version: o.version })
+      try {
+        await handle.listen()
+        if (stopped) {
+          await handle.close().catch(() => {})
+          return false
+        }
+        if (control) {
+          await handle.close().catch(() => {})
+          return true
+        }
+        control = handle
+        controlAddr = `127.0.0.1:${handle.port}`
+        controlAttempts = 0
+        return true
+      } catch (err) {
+        o.log.error('control', `bind failed: ${(err as Error).message}`)
+        return false
+      }
+    })().finally(() => {
+      openingControl = null
+    })
+    return openingControl
   }
 
   /** A live proxy environment aimed at a closed port is the one forbidden state. */
@@ -490,6 +498,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
   const deferRotation = (source: RotationSource): boolean => {
     const now = Date.now()
+    // deferSince is the first deferral in this chain and survives the timer, so
+    // the cap can be reached; resetting it per retry would defer forever.
     if (deferSince === 0) deferSince = now
     if (now - deferSince > STREAM_DEFER_CAP_MS) {
       deferSince = 0
@@ -499,7 +509,6 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     o.log.info('guard', `rotation deferred ${STREAM_DEFER_MS / 1000}s while the host is writing`)
     deferTimer = setTimeout(() => {
       deferTimer = null
-      deferSince = 0
       startRotation(source)
     }, STREAM_DEFER_MS)
     deferTimer.unref()
@@ -559,6 +568,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     }
     rotating = true
     lastRotationAt = Date.now()
+    // A rotation actually ran, so the next deferral chain starts fresh.
+    deferSince = 0
     rotation = { ...rotation, source, state: 'connecting', result: null, cooldown_until: null }
     persist()
     void (async () => {
@@ -609,7 +620,16 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   const runProbe = async () => {
-    if (stopped) return
+    if (stopped || probing) return
+    probing = true
+    try {
+      await probeOnce()
+    } finally {
+      probing = false
+    }
+  }
+
+  const probeOnce = async () => {
     const at = stamp()
     lastProbeAt = at
     // Keeps the status cache warm for the strict gate and the issue list.
@@ -617,10 +637,11 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if (!proxy) {
       lastProbe = { result: 'proxy_down', status: null, latency_ms: null, body: '' }
       failures++
-      persist()
+      if (!stopped) persist()
       return
     }
     const answer = await probeThrough(proxy.port, PROBE_HOST, PROBE_PATH, PROBE_TIMEOUT_MS)
+    if (stopped) return
     lastProbe = answer
     let sawWall = false
     if (answer.status !== null) {
@@ -647,7 +668,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         startRotation('wall')
       }
     }
-    persist()
+    if (!stopped) persist()
   }
 
   const doFix = async (fix: FixId): Promise<boolean> => {
@@ -656,8 +677,15 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       return false
     }
     switch (fix) {
-      case 'restart_proxy':
-        return bindProxy('fix restart_proxy')
+      case 'restart_proxy': {
+        const ok = await bindProxy('fix restart_proxy')
+        // A listener that is back must be named by the environment again.
+        if (ok) {
+          assertLaneEnv(noProxy)
+          lnState = 'running'
+        }
+        return ok
+      }
       case 'rebind_port': {
         await closeProxy('fix rebind_port')
         const ok = await bindProxy('fix rebind_port')
@@ -769,7 +797,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     try {
       for (let round = 0; round < 2 && !overBudget(); round++) {
         rounds = round + 1
-        for (const fix of FIX_ORDER) {
+        for (const fix of FIX_IDS) {
           if (overBudget()) break
           if (attempted.has(fix)) continue
           const needed = issues().some((issue) => issue.fix === fix)
@@ -985,7 +1013,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if ((await portTaken(PROXY_PORT)) && (await portTaken(CONTROL_PORT))) {
       passive = true
       lnState = 'bypass'
-      o.log.info('lane', 'another cooly lane owns the ports; standing down')
+      o.log.info('lane', 'another Proxy lane owns the ports; standing down')
       return
     }
 
@@ -1002,14 +1030,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       assertLaneEnv(noProxy)
       lnState = 'running'
       if (!existsSync(o.journalPath)) o.log.warn('lane', 'no journal yet; the launcher did not run')
-    } else if (await portTaken(CONTROL_PORT)) {
+    } else if ((await portTaken(CONTROL_PORT)) || (await portTaken(PROXY_PORT))) {
       // Two OpenCode servers can run at once: the desktop's own and a terminal
       // one. Only one lane can hold the ports, and its proxy is the one the
       // process environment already names. This copy stands down quietly and
       // leaves state.json, the timers and the environment to the owner.
       passive = true
       lnState = 'bypass'
-      o.log.info('lane', 'another cooly lane owns the ports; standing down')
+      o.log.info('lane', 'another Proxy lane owns the ports; standing down')
       return
     } else {
       enterBypass('port 41987 unavailable')
@@ -1039,18 +1067,18 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     probeTimer = null
     rotateTimer = null
     repairTimer = null
+    // The fail-open rule comes first: no window where the environment names a
+    // listener that has already stopped accepting.
+    if (!passive) clearLaneEnv()
     await control?.close()
     control = null
     controlAddr = ''
     await proxy?.close()
     proxy = null
     proxyAddr = ''
-    // A passive copy never served anything, so the owner's state file and the
-    // environment that names it are left exactly as they are.
-    if (!passive) {
-      clearLaneEnv()
-      writeState(o.dir, { ...snapshot(), state: 'stopped' })
-    }
+    // A passive copy never served anything, so the owner's state file is left
+    // exactly as it is.
+    if (!passive) writeState(o.dir, { ...snapshot(), state: 'stopped' })
   }
 
   return { ...controller, start, stop }

@@ -12,15 +12,15 @@ interface ServerContext {
   onCleanup?(fn: () => void | Promise<void>): void
 }
 
-const cooly = {
-  id: 'cooly',
+const server = {
+  id: 'proxy',
   setup(ctx: unknown): void {
     const c = ctx as ServerContext | undefined
     void startLane(ctx).catch(err => {
       // Fail-open, not fail-closed: a lane that cannot start must not leave a
       // dead proxy in the environment.
       clearLaneEnv()
-      process.stderr.write(`cooly: lane did not start: ${(err as Error).message}\n`)
+      process.stderr.write(`Proxy: lane did not start: ${(err as Error).message}\n`)
     })
     const finish = () => stopLane()
     c?.scope?.addFinalizer?.(finish)
@@ -28,4 +28,4 @@ const cooly = {
   },
 }
 
-export default cooly
+export default server

@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { CONTROL_PORT } from '../shared/contract'
 import type { Logger } from '../shared/log'
+import { isBusyFailure, isRecord } from '../shared/util'
 import type { LaneController } from './actions'
 import { dispatch } from './actions'
 
@@ -35,10 +36,6 @@ type BodyRead =
   | { kind: 'invalid'; detail: string }
   | { kind: 'too_large' }
   | { kind: 'aborted' }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function isLowerHex(token: string): boolean {
   if (token.length !== 64) return false
@@ -109,11 +106,6 @@ function readBody(req: IncomingMessage): Promise<BodyRead> {
     req.on('error', () => finish({ kind: 'aborted' }))
     req.on('aborted', () => finish({ kind: 'aborted' }))
   })
-}
-
-function busyFailure(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  return /in progress/i.test(error.message) || /busy/i.test(error.message)
 }
 
 export function createControl(options: ControlOptions): ControlHandle {
@@ -243,7 +235,7 @@ export function createControl(options: ControlOptions): ControlHandle {
         const reply = await lane.repairEverything()
         send(res, 200, reply)
       } catch (error) {
-        if (busyFailure(error)) {
+        if (isBusyFailure(error)) {
           send(res, 409, { error: 'busy', detail: 'repair in progress' })
           return
         }

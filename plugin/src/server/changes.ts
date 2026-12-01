@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Logger } from '../shared/log'
+import { stamp } from '../shared/util'
 
 /**
  * The audit trail: one JSON object per line, the ten keys in wire order.
@@ -26,8 +27,6 @@ export interface Changes {
   /** Records `phase: start` and returns the id to close with `end`. */
   begin(action: string, from: string, to: string, location: string, revert: string): string
   end(id: string, result: ChangeEntry['result'], detail?: string): void
-  /** One closed entry, for a fix that reports its own outcome. */
-  note(action: string, from: string, to: string, location: string, revert: string, result: ChangeEntry['result']): void
 }
 
 const FILE = 'changes.md'
@@ -42,10 +41,6 @@ const sleeper = new Int32Array(new SharedArrayBuffer(4))
 function sleepSync(ms: number): void {
   // Blocks this thread without spinning; Node allows Atomics.wait off the UI.
   Atomics.wait(sleeper, 0, 0, ms)
-}
-
-function stamp(at: Date): string {
-  return at.toISOString()
 }
 
 function idFor(at: Date): string {
@@ -150,22 +145,5 @@ export function createChanges(o: { dir: string; actor: string; log: Logger }): C
     })
   }
 
-  const note: Changes['note'] = (action, from, to, location, revert, result) => {
-    const at = new Date()
-
-    append({
-      id: idFor(at),
-      phase: 'end',
-      time: stamp(at),
-      actor: o.actor,
-      action,
-      from,
-      to,
-      location,
-      revert,
-      result,
-    })
-  }
-
-  return { begin, end, note }
+  return { begin, end }
 }

@@ -181,8 +181,11 @@ func (l *Log) lock() (func(), bool) {
 			return func() { os.Remove(path) }, true
 		}
 		if st, statErr := os.Stat(path); statErr == nil && time.Since(st.ModTime()) > lockStale {
-			os.Remove(path)
-			continue
+			// Only retry straight away once the stale file is gone; a failed
+			// remove must still hit the deadline check and the sleep.
+			if os.Remove(path) == nil {
+				continue
+			}
 		}
 		if !time.Now().Before(deadline) {
 			return func() {}, false
