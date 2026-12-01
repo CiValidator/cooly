@@ -80,8 +80,9 @@ Close OpenCode fully, then start `%LOCALAPPDATA%\Proxy\proxy.exe`. Starting
 OpenCode alone also loads the plugin and lane, but without a journal: WARP is not
 connected or disconnected, and the panel reports an unjournaled session.
 
-The GUI half hot-reloads. The server half is loaded once per `opencode-cli`
-process, so restart OpenCode after any server-side change.
+The desktop app keeps its plugin bridge from the moment it starts. Restart
+OpenCode after installing a plugin change, including one that only touches the
+panel; a hot reload can leave the panel wired to the previous bridge.
 
 ## Runtime contract
 

@@ -416,7 +416,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     )
     add(
       'listen',
-      `${health.listen?.proxy || '-'} Â· ${health.listen?.control || '-'}`,
+      `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`,
       'Two addresses that exist only on this computer. The first carries model traffic; the second is how this panel talks to the lane. Empty means the lane is not listening.',
     )
     add(
@@ -426,7 +426,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     )
     add(
       'rotation',
-      `${health.rotation_count ?? 0} fresh Â· ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`,
+      `${health.rotation_count ?? 0} fresh · ${health.rotation?.result ?? health.rotation?.state ?? 'idle'}`,
       'How many times the lane has asked WARP for a fresh address, and what the last ask did. idle means nothing has been asked yet in this session.',
     )
     add(
@@ -655,9 +655,9 @@ export function headerView(use: UseProxy, open?: OpenPanel): HTMLElement {
     root.textContent = bypass
       ? 'Proxy direct'
       : failing
-        ? `Proxy failing${tunnels > 0 ? ` Â· ${tunnels} live` : ''}`
-        : `Proxy lane Â· ${rotations}`
-    root.title = `WARP ${warp.status ?? 'unknown'} Â· ${health.listen?.proxy || '-'} Â· click to open`
+        ? `Proxy failing${tunnels > 0 ? ` · ${tunnels} live` : ''}`
+        : `Proxy lane · ${rotations}`
+    root.title = `WARP ${warp.status ?? 'unknown'} · ${health.listen?.proxy || '-'} · click to open`
   }
 
   paint()
