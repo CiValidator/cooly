@@ -149,7 +149,7 @@ function Compare-Baseline([string]$name, [string]$livePath) {
         return
     }
     if ($want -eq $have) { Write-Ok ($name + ' is unchanged since install') }
-    else { Write-Note ($name + ' changed since install; this product never writes it, so it is reported and left alone') }
+    else { Write-Note ($name + ' changed since install; it is reported and left alone') }
 }
 
 function Read-JournalOnce {
@@ -247,6 +247,81 @@ if ($ours.Count -eq 0) {
     } else {
         Invoke-Step ('stop ' + $reapers.Count + ' cooly reaper process(es)') {
             foreach ($proc in $reapers) { Stop-OurProcess $proc 'reaper' }
+        }
+    }
+}
+
+Write-Section 'plugin registration'
+$configFile  = Join-Path $config 'opencode.json'
+$pluginEntry = (Join-Path $config 'plugin\cooly').Replace('\', '/').TrimEnd('/')
+Compare-Baseline 'opencode.json' $configFile
+if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
+    Write-Skip 'opencode.json absent; no plugin entry to remove'
+} else {
+    $configRaw = $null
+    try { $configRaw = [IO.File]::ReadAllText($configFile) }
+    catch { Write-Warn ('could not read ' + $configFile + ': ' + $_.Exception.Message) }
+    $configDoc = $null
+    if ($configRaw) {
+        try { $configDoc = $configRaw | ConvertFrom-Json -ErrorAction Stop }
+        catch { Write-Warn ($configFile + ' is not plain JSON; remove the cooly entry by hand') }
+    }
+    if ($null -ne $configDoc) {
+        $kept = @()
+        $found = $false
+        foreach ($item in @($configDoc.plugins)) {
+            $target = $null
+            if ($item -is [string]) { $target = $item }
+            elseif ($null -ne $item.package) { $target = [string]$item.package }
+            if ($null -ne $target -and $target.Replace('\', '/').TrimEnd('/') -ieq $pluginEntry) {
+                $found = $true
+                continue
+            }
+            if ($null -ne $item) { $kept += $item }
+        }
+        if (-not $found) {
+            Write-Skip 'no cooly entry in opencode.json'
+        } else {
+            Invoke-Step ('remove the cooly entry from ' + $configFile) {
+                $tmp = $configFile + '.cooly.tmp'
+                try {
+                    # Cut the one string out of the array as text and leave the
+                    # rest of the file alone; a ConvertTo-Json round trip would
+                    # reformat the user's providers and keys.
+                    $key = [regex]::Match($configRaw, '"plugins"\s*:\s*\[')
+                    $start = $key.Index + $key.Length
+                    $depth = 1
+                    $i = $start
+                    $inStr = $false
+                    $esc = $false
+                    while ($i -lt $configRaw.Length) {
+                        $ch = $configRaw[$i]
+                        if ($inStr) {
+                            if ($esc) { $esc = $false }
+                            elseif ($ch -eq '\') { $esc = $true }
+                            elseif ($ch -eq '"') { $inStr = $false }
+                        } elseif ($ch -eq '"') { $inStr = $true }
+                        elseif ($ch -eq '[') { $depth++ }
+                        elseif ($ch -eq ']') { $depth--; if ($depth -eq 0) { break } }
+                        $i++
+                    }
+                    $inner = $configRaw.Substring($start, $i - $start)
+                    $pattern = '"' + [regex]::Escape($pluginEntry) + '"'
+                    $newInner = [regex]::Replace($inner, '\s*,\s*' + $pattern, '')
+                    $newInner = [regex]::Replace($newInner, $pattern + '\s*,\s*', '')
+                    $newInner = [regex]::Replace($newInner, $pattern, '')
+                    $next = $configRaw.Substring(0, $start) + $newInner + $configRaw.Substring($i)
+                    $null = $next | ConvertFrom-Json -ErrorAction Stop
+                    [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
+                    $swap = $configFile + '.cooly.bak'
+                    [IO.File]::Replace($tmp, $configFile, $swap)
+                    Remove-Item -LiteralPath $swap -Force -ErrorAction SilentlyContinue
+                    Write-Ok ('removed the cooly entry from ' + $configFile)
+                } catch {
+                    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+                    Write-Warn ('could not remove the cooly entry: ' + $_.Exception.Message)
+                }
+            }
         }
     }
 }
@@ -404,7 +479,6 @@ if ($disconnectNeeded) {
 }
 
 Write-Section 'config files'
-Compare-Baseline 'opencode.json' (Join-Path $config 'opencode.json')
 Compare-Baseline 'service.json'  (Join-Path $config 'service.json')
 
 Write-Section 'stale proxy keys (old product only)'
@@ -671,6 +745,13 @@ foreach ($taskName in @('OpencodeUnlimited-Keeper', 'OpencodeUnlimited-Guard')) 
 }
 
 Write-Section 'verification'
+# A dry run removes nothing, so every live process here belongs to the product
+# that is still running; checking them would only report what was never stopped.
+if ($DryRun) {
+    Write-Plan 'ports 41987 and 41988, processes and WARP are verified after a real run'
+    $statusAfter = Get-WarpStatus (Get-WarpCli)
+    Write-Host ('   WARP status now: ' + $statusAfter)
+} else {
 $listening = @()
 foreach ($port in 41987, 41988) {
     try {
@@ -687,6 +768,7 @@ else { Write-Warn ('process still running: ' + (($remaining | ForEach-Object { $
 
 $statusAfter = Get-WarpStatus (Get-WarpCli)
 Write-Host ('   WARP status now: ' + $statusAfter)
+}
 
 # The entry is written last so its fields describe the machine as it was left,
 # including the legacy cleanups and the verification above.

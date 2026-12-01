@@ -6,6 +6,7 @@ declare module '@opencode/plugin/gui' {
   export const Panel: unknown
   export const ComposerPill: unknown
   export const Command: unknown
+  export const MenuItem: unknown
   export const Slot: unknown
   export const TitlebarItem: unknown
 

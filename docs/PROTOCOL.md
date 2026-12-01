@@ -708,20 +708,37 @@ takes the file-name branch and looks for `gui-experimental.cjs` and
 `gui-experimental.js` beside `server` instead. The file-name branch is the one
 that works from a plain directory.
 
+The loader scans `<config>\plugin\` for server parts, and that scan alone loads
+the lane. OpenCode Desktop loads a plugin's GUI part only for plugins listed in
+the global `opencode.json(c)`, so `install\install.ps1` adds one entry to that
+file's `plugins` array:
+
+```json
+"plugins": ["C:/Users/<name>/.config/opencode/plugin/cooly"]
+```
+
+The edit keeps every other key and every other plugin, uses an atomic replace,
+and is skipped when the entry is already present. It is the only config edit the
+install makes; the entry is what makes the panel, pill and commands appear. A
+file that is JSONC with comments is left untouched, with one warning naming the
+line to add by hand: the lane still works, but its GUI stays hidden. The reset
+removes exactly that entry and leaves the rest of the file as it is.
+
 The loader scans both `<config>\plugin\` and `<config>\plugins\`. Installing
 under both names would load the lane twice and the second bind fails, so exactly
 one of the two must exist. `install\install.ps1` writes the first and warns when
 the second is present. `reset.ps1` removes both.
 
 `%LOCALAPPDATA%\cooly\cooly.exe` is the launcher. Nothing is added to
-`opencode.json`, `cli.json` or `service.json`: discovery is by directory.
+`cli.json` or `service.json`: the lane's only config touch is that one plugin
+entry.
 
 The same folder holds `token`, `journal.json`, `state.json`, `settings.json`,
 `launcher.pid`, `changes.md` and `logs\`. The installer adds one pair,
-`baseline\opencode.json.sha256` and `baseline\service.json.sha256`, by hashing
-the two config files as found and keeping the digest inside the product folder;
-neither config is written. `reset.ps1` reads those hashes only to report that a
-config changed since install, and never restores one.
+`baseline\opencode.json.sha256` and `baseline\service.json.sha256`: the first is
+taken after the plugin entry is added, the second hashes `service.json` as found.
+Neither config is backed up, and `service.json` is never written. `reset.ps1`
+reads those hashes only to report a later hand edit; it never restores a config.
 
 ## 16. `changes.md`
 

@@ -27,17 +27,20 @@ Only these things, and nothing outside them:
 5. One installed plugin folder:
    `%USERPROFILE%\.config\opencode\plugin\cooly\`, or `plugins\cooly\` if that
    is the name the loader used. It holds the lane and the panel, and it does
-   nothing unless the launcher has started a session.
+   nothing unless the launcher has started a session. One entry in the global
+   `opencode.json` names that folder: OpenCode Desktop loads a plugin's GUI part
+   only for plugins listed there.
 6. One data folder: `%LOCALAPPDATA%\cooly\`. It holds `cooly.exe`, the control
    token, `journal.json`, `state.json`, `settings.json`, `launcher.pid`,
    `changes.md` — an append-only log of every change, with the before value, the
    after value and the exact location — `baseline\` (the config hashes the
-   installer records once), and `logs\` (`launcher.log`, `lane.log` and their
+   installer records), and `logs\` (`launcher.log`, `lane.log` and their
    rotations).
 
 Nothing else. No firewall rule, no registry key, no PATH entry, no service, no
-scheduled task, no driver, no `hosts` edit, no system proxy, and no write to
-`opencode.json` or `service.json` by the plugin, the launcher or the installer.
+scheduled task, no driver, no `hosts` edit, and no system proxy. The one config
+edit is the plugin entry in `opencode.json`; the installer adds it, and no other
+key or plugin is touched. The plugin and the launcher never write either config.
 `reset.ps1` has one narrow exception: it may remove the old product's proxy keys
 from `service.json`, after a backup, because that state is the old lockout.
 
@@ -76,7 +79,8 @@ one also exits `1`.
    reaper mode (`--reaper <pid>`), each with the same `Wait-Process` check and a
    warning if it will not die. If OpenCode is still running, it says so first:
    the launcher holds the app in a kill-on-close job, so this step ends it too.
-2. Removes the installed plugin,
+2. Removes the cooly entry from the global `opencode.json`, leaving every other
+   key and plugin in place, then removes the installed plugin,
    `%USERPROFILE%\.config\opencode\plugin\cooly\` or `plugins\cooly\` if that is
    the one present, and nothing else in `.config\opencode`. With `-Force`, also
    leftover `OpencodeUnlimited-*` processes.
@@ -93,9 +97,10 @@ one also exits `1`.
    reconnected by hand afterwards are both left alone. With no journal at all,
    WARP is never touched.
 5. Compares `opencode.json` and `service.json` with the hashes stored in
-   `baseline\`, which the installer records once, read-only, at install time. It
-   reports a difference and never restores either file. If no hash was recorded,
-   the step says so instead of guessing.
+   `baseline\`. The `opencode.json` hash is taken after the installer adds its
+   plugin entry, so a later hand edit is still reported. It reports a difference
+   and never restores either file. If no hash was recorded, the step says so
+   instead of guessing.
 6. Repairs the one legacy damage the old product could do: if `service.json`
    holds `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` in either case,
    including the old shape that nests them under `env` and repeats the names in
@@ -154,6 +159,11 @@ change log first: it is the record of what went wrong, and it is the one thing
 worth keeping.
 
 ```powershell
+$cfg = "$env:USERPROFILE\.config\opencode\opencode.json"
+$entry = "$env:USERPROFILE\.config\opencode\plugin\cooly".Replace('\', '/')
+$doc = Get-Content $cfg -Raw | ConvertFrom-Json
+$doc.plugins = @($doc.plugins | Where-Object { $_ -ne $entry })
+$doc | ConvertTo-Json -Depth 100 | Set-Content $cfg -Encoding UTF8
 Remove-Item "$env:USERPROFILE\.config\opencode\plugin\cooly" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:USERPROFILE\.config\opencode\plugins\cooly" -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$env:LOCALAPPDATA\cooly-history" -Force | Out-Null
@@ -165,6 +175,9 @@ $old = [Environment]::GetEnvironmentVariable('Path','User')
 $keep = ($old -split ';' | Where-Object { $_ -and ($_ -notmatch 'opencode-unlimited\\bin') -and ($_ -notmatch 'cooly\\') }) -join ';'
 [Environment]::SetEnvironmentVariable('Path', $keep, 'User')
 ```
+
+If `opencode.json` has comments, remove the one line naming the cooly folder by
+hand instead of running the `ConvertFrom-Json` block.
 
 Legacy cleanup, only if you want it gone. These two need an elevated PowerShell.
 
@@ -253,7 +266,8 @@ warp-cli status                                            # Disconnected after 
   image and start time. Stopping the launcher does end OpenCode, because the
   launcher keeps the app in a kill-on-close job; close OpenCode first when a
   normal exit matters.
-- `opencode.json`, always. `service.json` is only ever cleaned of the old
+- `opencode.json`: every key and every other plugin. The reset removes only the
+  one cooly plugin entry. `service.json` is only ever cleaned of the old
   product's proxy keys, after a backup; nothing else in it is changed.
 - `%LOCALAPPDATA%\Cooly-dev\`, the developer folder with the throwaway
   account note. It is outside the product and the reset leaves it alone.

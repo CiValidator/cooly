@@ -11,6 +11,7 @@ export interface CoolyClient {
 
 export type Live<T> = { status: string; value?: T }
 export type UseCooly = () => Live<CoolyClient>
+export type OpenPanel = () => void
 
 interface IssueView {
   id?: string
@@ -384,11 +385,12 @@ export { post as act }
 /** `session.header`: one short line the user sees while working, without opening
  * the side panel. It follows the same poll as the panel.
  */
-export function headerView(use: UseCooly): HTMLElement {
+export function headerView(use: UseCooly, open?: OpenPanel): HTMLElement {
   const doc = document
   const root = doc.createElement('span')
   root.setAttribute('data-component', 'cooly-header')
-  root.style.cssText = 'font-size: 11px; opacity: 0.8; white-space: nowrap;'
+  root.style.cssText = 'font-size: 11px; opacity: 0.8; white-space: nowrap; cursor: pointer;'
+  if (open) root.onclick = () => open()
 
   const paint = (): void => {
     const live = use()
@@ -405,7 +407,7 @@ export function headerView(use: UseCooly): HTMLElement {
       : failing
         ? `cooly failing${tunnels > 0 ? ` · ${tunnels} live` : ''}`
         : `cooly ${rotations} · ${tunnels} live`
-    root.title = `WARP ${warp.status ?? 'unknown'} · ${health.listen?.proxy || '-'}`
+    root.title = `WARP ${warp.status ?? 'unknown'} · ${health.listen?.proxy || '-'} · click to open`
   }
 
   paint()
@@ -413,16 +415,32 @@ export function headerView(use: UseCooly): HTMLElement {
   return root
 }
 
-export function pillView(use: UseCooly): {
+export function pillView(
+  use: UseCooly,
+  open?: OpenPanel,
+): {
   label: string
   tone?: 'success' | 'warning' | 'danger'
   title?: string
-  rows?: Array<{ id: string; label: string; detail?: string; tone?: 'success' | 'warning' | 'danger' }>
+  rows?: Array<{
+    id: string
+    label: string
+    detail?: string
+    tone?: 'success' | 'warning' | 'danger'
+    run?: OpenPanel
+  }>
 } {
   // A lone pill has no timer, so it may be the only thing asking for data.
   if (Date.now() - lastPollAt > REFRESH_MS) refresh(use)
   const live = use()
-  if (live.status !== 'active') return { label: 'cooly off', tone: 'warning', title: 'Launch OpenCode through cooly' }
+  if (live.status !== 'active') {
+    return {
+      label: 'cooly off',
+      tone: 'warning',
+      title: 'Launch OpenCode through cooly',
+      rows: open ? [{ id: 'open', label: 'Open cooly', detail: 'panel', run: open }] : undefined,
+    }
+  }
   const state = health.state ?? 'unknown'
   const waiting = health.resume?.pending ?? 0
   const failing = (health.failures ?? 0) >= 3
@@ -433,7 +451,15 @@ export function pillView(use: UseCooly): {
       : failing
         ? 'cooly failing'
         : `cooly ${health.rotation_count ?? 0}`
-  const rows: Array<{ id: string; label: string; detail?: string; tone?: 'success' | 'warning' | 'danger' }> = []
+  const rows: Array<{
+    id: string
+    label: string
+    detail?: string
+    tone?: 'success' | 'warning' | 'danger'
+    run?: OpenPanel
+  }> = []
+  // Every pill click opens this menu, so the panel needs a row of its own.
+  if (open) rows.push({ id: 'open', label: 'Open cooly', detail: 'panel', run: open })
   for (const issue of (health.issues ?? []).slice(0, 4)) {
     rows.push({
       id: issue.id ?? issue.title ?? 'issue',

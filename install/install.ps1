@@ -9,10 +9,12 @@
 
     The plugin folder deliberately gets no package.json: without a name and an
     exports map, OpenCode's loader takes the file-name branch for the GUI bundle
-    instead of resolving a package specifier that would not exist.
+    instead of resolving a package specifier that would not exist. One entry is
+    added to the global opencode.json: OpenCode Desktop loads a plugin's GUI part
+    only for plugins listed there. That is the only config edit.
 
     Safe to run repeatedly: a file whose hash already matches is left alone.
-    No elevation, no registry, no config edit. reset.ps1 undoes all of it.
+    No elevation, no registry. reset.ps1 undoes all of it.
 
     -DryRun         print every action, change nothing
     -NoLauncher     skip the launcher copy, install the plugin only
@@ -111,6 +113,113 @@ function Add-Change([string]$id, [string]$phase, [string]$action, [string]$from,
     }
 }
 
+# OpenCode Desktop loads a plugin's GUI part only for plugins listed in the
+# global opencode.json. The directory scan alone loads the server half, so the
+# one entry is what makes the panel and pill appear. Every other key and plugin
+# is kept.
+function Register-Plugin([string]$file, [string]$entry) {
+    $want = $entry.Replace('\', '/').TrimEnd('/')
+
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+        if ($DryRun) {
+            Write-Plan ('create ' + $file + ' with a plugins entry for ' + $want)
+            return
+        }
+        $id = New-ChangeId
+        Add-Change $id 'start' 'register plugin' 'absent' $want $file ('remove the ' + $want + ' entry') 'pending'
+        try {
+            $doc = [pscustomobject]@{ plugins = [object[]]@($want) }
+            [IO.File]::WriteAllText($file, (($doc | ConvertTo-Json -Depth 20) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+            Write-Ok ('created ' + $file + ' with the plugin entry')
+            Add-Change $id 'end' 'register plugin' 'absent' $want $file ('remove the ' + $want + ' entry') 'ok'
+        } catch {
+            Write-Warn ('could not write ' + $file + ': ' + $_.Exception.Message)
+            Add-Change $id 'end' 'register plugin' 'absent' $want $file ('remove the ' + $want + ' entry') 'failed'
+        }
+        return
+    }
+
+    # A JSONC file with comments is left alone: the lane still works, and the
+    # warning names the one line to add by hand.
+    try { $raw = [IO.File]::ReadAllText($file) }
+    catch { Write-Warn ('could not read ' + $file + ': ' + $_.Exception.Message); return }
+    try { $doc = $raw | ConvertFrom-Json -ErrorAction Stop }
+    catch { Write-Warn ($file + ' is not plain JSON; add ' + $want + ' to its plugins array by hand'); return }
+
+    $list = @()
+    if ($null -ne $doc.plugins) { $list = @($doc.plugins) }
+    foreach ($item in $list) {
+        $target = $null
+        if ($item -is [string]) { $target = $item }
+        elseif ($null -ne $item.package) { $target = [string]$item.package }
+        if ($null -ne $target -and $target.Replace('\', '/').TrimEnd('/') -ieq $want) {
+            Write-Skip ($want + ' is already registered')
+            return
+        }
+    }
+    if ($DryRun) {
+        Write-Plan ('add ' + $want + ' to the plugins array in ' + $file)
+        return
+    }
+
+    $id = New-ChangeId
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+    $backup = Join-Path (Join-Path $root 'backup') ('opencode.json.' + $stamp + '.bak')
+    $revert = 'restore ' + $backup
+    try {
+        $folder = Split-Path -Parent $backup
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        }
+        Copy-Item -LiteralPath $file -Destination $backup -Force -ErrorAction Stop
+    } catch {
+        $revert = 'remove the ' + $want + ' entry'
+        Write-Warn ('could not back up ' + $file + ': ' + $_.Exception.Message)
+    }
+    Add-Change $id 'start' 'register plugin' 'absent' $want $file $revert 'pending'
+    $tmp = $file + '.cooly.tmp'
+    try {
+        # Insert the one entry as text instead of re-serialising the document:
+        # the file holds the user's providers and keys, and a round trip through
+        # ConvertTo-Json would reformat all of it.
+        $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $quoted = '"' + $want + '"'
+        $key = [regex]::Match($raw, '"plugins"\s*:\s*\[')
+        if ($key.Success) {
+            $at = $key.Index + $key.Length
+            $empty = $raw.Substring($at).TrimStart().StartsWith(']')
+            if ($empty) { $insert = $quoted } else { $insert = $quoted + ',' }
+            $next = $raw.Substring(0, $at) + $insert + $raw.Substring($at)
+        } else {
+            # The key is absent: put it on its own line after the opening brace.
+            $brace = [regex]::Match($raw, '^\s*\{')
+            if (-not $brace.Success) { throw 'the file does not start with a JSON object' }
+            $at = $brace.Index + $brace.Length
+            $eol = $raw.IndexOf("`n", $at)
+            if ($eol -ge 0) {
+                $lineStart = $eol + 1
+                $next = $raw.Substring(0, $lineStart) + '  "plugins": [' + $quoted + '],' + $nl + $raw.Substring($lineStart)
+            } else {
+                $next = $raw.Substring(0, $at) + '"plugins": [' + $quoted + ']' + $raw.Substring($at)
+            }
+        }
+        # Parse the result before replacing the original: a bad insert leaves the
+        # file exactly as it was. File.Replace keeps the destination's attributes;
+        # it needs a real backup name, so one is passed and then removed.
+        $null = $next | ConvertFrom-Json -ErrorAction Stop
+        [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
+        $swap = $file + '.cooly.bak'
+        [IO.File]::Replace($tmp, $file, $swap)
+        Remove-Item -LiteralPath $swap -Force -ErrorAction SilentlyContinue
+        Write-Ok ('registered ' + $want)
+        Add-Change $id 'end' 'register plugin' 'absent' $want $file $revert 'ok'
+    } catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        Write-Warn ('could not register the plugin: ' + $_.Exception.Message)
+        Add-Change $id 'end' 'register plugin' 'absent' $want $file $revert 'failed'
+    }
+}
+
 function Install-File([string]$from, [string]$to) {
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
         Write-Warn ('missing build output: ' + $from)
@@ -180,6 +289,9 @@ if (Test-Path -LiteralPath $other -PathType Container) {
     Write-Warn ('a second plugin copy exists at ' + $other + '; remove one of the two, or the lane loads twice')
 }
 
+Write-Section 'registration'
+Register-Plugin (Join-Path $config 'opencode.json') $pluginDir
+
 Write-Section 'launcher'
 if ($NoLauncher) {
     Write-Skip 'launcher copy not requested'
@@ -187,15 +299,16 @@ if ($NoLauncher) {
     Install-File (Join-Path $sourceRoot 'app\cooly.exe') (Join-Path $root 'cooly.exe')
 }
 
-# The reset compares these hashes to prove the product did not write the two
-# config files. Recorded once, read-only, and stored inside the product folder.
-function Save-Baseline([string]$name, [string]$livePath) {
+# The reset compares these hashes to prove the product did not write the config
+# after install. The opencode.json hash is refreshed after the one plugin entry,
+# so the reset can still tell a later hand edit apart from the install itself.
+function Save-Baseline([string]$name, [string]$livePath, [switch]$Refresh) {
     if (-not (Test-Path -LiteralPath $livePath -PathType Leaf)) {
         Write-Skip ($name + ' not present; no baseline recorded')
         return
     }
     $saved = Join-Path (Join-Path $root 'baseline') ($name + '.sha256')
-    if (Test-Path -LiteralPath $saved -PathType Leaf) {
+    if ((Test-Path -LiteralPath $saved -PathType Leaf) -and -not $Refresh) {
         Write-Skip ($name + ' baseline already recorded')
         return
     }
@@ -216,7 +329,7 @@ function Save-Baseline([string]$name, [string]$livePath) {
 }
 
 Write-Section 'baseline'
-Save-Baseline 'opencode.json' (Join-Path $config 'opencode.json')
+Save-Baseline 'opencode.json' (Join-Path $config 'opencode.json') -Refresh
 Save-Baseline 'service.json'  (Join-Path $config 'service.json')
 
 Write-Section 'result'
