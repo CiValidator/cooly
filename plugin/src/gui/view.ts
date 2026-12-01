@@ -262,6 +262,62 @@ export function mountPanel(use: UseProxy): HTMLElement {
   timed.append(timedInput, timedApply)
   root.append(timed)
 
+  // Built once, then only repainted. Rebuilding them every poll dropped clicks
+  // that landed while the row was replaced.
+  interface Switch {
+    on: () => boolean
+    button: HTMLButtonElement
+  }
+  const switches: Switch[] = []
+  const addSwitch = (label: string, help: string, on: () => boolean, press: () => void): void => {
+    const row = doc.createElement('div')
+    row.style.cssText = 'display: flex; gap: 8px; align-items: center; cursor: pointer;'
+    const sw = button(doc, 'off', () => {})
+    sw.style.minWidth = '46px'
+    const labelEl = doc.createElement('span')
+    labelEl.textContent = label
+    labelEl.style.flex = '1'
+    explain(labelEl, help)
+    row.append(sw, labelEl)
+    // The whole row toggles: users click the word, not the small pill.
+    row.addEventListener('click', press)
+    toggles.append(row)
+    switches.push({ on, button: sw })
+  }
+
+  const strictOn = (): boolean => health.settings?.strict === true
+  const verboseOn = (): boolean => health.settings?.verbose_logs === true
+  const rotateOn = (): boolean => health.settings?.auto_rotate === true
+
+  addSwitch(
+    'strict',
+    'When on, everything, including the model provider, goes through the tunnel. If WARP is not confirmed connected, requests are refused instead of quietly going direct. Leave it off unless you need that.',
+    strictOn,
+    () => void post(use, { action: 'strict', on: !strictOn() }),
+  )
+  addSwitch(
+    'verbose logs',
+    'When on, every host the proxy touches is written to the log. Useful while diagnosing something, noisy the rest of the time.',
+    verboseOn,
+    () => void post(use, { action: 'verbose_logs', on: !verboseOn() }),
+  )
+  addSwitch(
+    'timed rotate',
+    'When on, the lane asks for a fresh address every interval below, whether or not you are working. Off means only Rotate and the stall detection rotate.',
+    rotateOn,
+    () => {
+      if (rotateOn()) {
+        void post(use, { action: 'auto_rotate', on: false })
+        return
+      }
+      const typed = parseDuration(timedInput.value)
+      const seconds = isValidSeconds(typed)
+        ? typed
+        : (health.settings?.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
+      void post(use, { action: 'auto_rotate', on: true, seconds })
+    },
+  )
+
   root.append(section(doc, 'Actions'))
   const actions = doc.createElement('div')
   actions.style.cssText = 'display: flex; flex-wrap: wrap; gap: 6px;'
@@ -513,47 +569,13 @@ export function mountPanel(use: UseProxy): HTMLElement {
       issues.append(ok)
     }
 
-    const switchRow = (label: string, help: string, on: boolean, send: () => void) => {
-      const row = doc.createElement('div')
-      row.style.cssText = 'display: flex; gap: 8px; align-items: center;'
-      const sw = button(doc, on ? 'on' : 'off', send)
-      sw.style.minWidth = '46px'
-      sw.style.opacity = on ? '1' : '0.55'
-      const labelEl = doc.createElement('span')
-      labelEl.textContent = label
-      labelEl.style.flex = '1'
-      explain(labelEl, help)
-      row.append(sw, labelEl)
-      toggles.append(row)
-    }
-    switchRow(
-      'strict',
-      'When on, everything, including the model provider, goes through the tunnel. If WARP is not confirmed connected, requests are refused instead of quietly going direct. Leave it off unless you need that.',
-      settings.strict === true,
-      () => void post(use, { action: 'strict', on: !settings.strict }),
-    )
-    switchRow(
-      'verbose logs',
-      'When on, every host the proxy touches is written to the log. Useful while diagnosing something, noisy the rest of the time.',
-      settings.verbose_logs === true,
-      () => void post(use, { action: 'verbose_logs', on: !settings.verbose_logs }),
-    )
-    switchRow(
-      'timed rotate',
-      'When on, the lane asks for a fresh address every interval below, whether or not you are working. Off means only Rotate and the stall detection rotate.',
-      settings.auto_rotate === true,
-      () => {
-        if (settings.auto_rotate === true) {
-          void post(use, { action: 'auto_rotate', on: false })
-          return
-        }
-        const typed = parseDuration(timedInput.value)
-        const seconds = isValidSeconds(typed) ? typed : (settings.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
-        void post(use, { action: 'auto_rotate', on: true, seconds })
-      },
-    )
     if (doc.activeElement !== timedInput) {
       timedInput.value = formatDuration(settings.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
+    }
+    for (const sw of switches) {
+      const on = sw.on()
+      sw.button.textContent = on ? 'on' : 'off'
+      sw.button.style.opacity = on ? '1' : '0.55'
     }
 
     logView.value = logText.split('\n').slice(-LOG_LINES).join('\n')
