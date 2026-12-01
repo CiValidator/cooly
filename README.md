@@ -1,123 +1,191 @@
 # Proxy
 
-A WARP lane for OpenCode on Windows. The lane starts with OpenCode, carries
-OpenCode's own traffic through Cloudflare WARP, and is gone when OpenCode
-exits. Provider traffic never enters the lane unless the user turns on `strict`,
-which is off by default.
+A WARP lane for OpenCode on Windows. OpenCode traffic reaches a loopback proxy
+owned by the OpenCode service process, and that proxy dials through Cloudflare
+WARP. Provider hosts stay outside the lane unless `strict` is on. The lane exists
+only while OpenCode runs.
 
-`proxy.exe` is the only extra program. It establishes the session (journal,
-WARP, proxy environment) and launches OpenCode. The lane itself is a plugin
-inside OpenCode: a server module that binds the two loopback ports and speaks
-for the process that makes the requests, and a desktop panel that shows and
-controls it.
+This file is the contract, the build guide and the operator notes. There is no
+second document.
 
-## Status
+## Agent rules
 
-The plugin builds and both bundles load with the shapes OpenCode's loader
-expects. The lane has been run on a live OpenCode session on Windows; WARP
-rotation and recovery still depend on the installed WARP client.
+- Do not start OpenCode, WARP, the launcher or the lane, and do not run the
+  installer for real, unless the user explicitly says so. `tools/verify.ps1` only
+  typechecks, builds, runs shape checks and performs installer/reset dry runs.
+- Never print, copy or commit `token`, `proxy.json`, `yo.json`, `opencode.json`
+  or any file that can contain API keys.
+- The code carries `NEVER RUN OR TEST UNLESS EXPLICITLY SAID` headers. Treat that
+  as a hard rule.
+- Persisted text is plain prose. Comments state an invariant or the non-obvious
+  reason a simple version fails; nothing else.
+- The GitHub repository stays `CiValidator/cooly`. The Go module path is the
+  repository URL and must not change with the product name.
 
-## What it changes on the machine
+## Prerequisites
 
-- One folder: `%LOCALAPPDATA%\Proxy\`. It holds the launcher, the control token,
-  `state.json`, `settings.json`, `journal.json`, `changes.md` (an append-only log
-  of every change with its before value, after value and undo), `launcher.pid`,
-  and `logs\` with `launcher.log` and `lane.log`, each rotated hourly with at
-  most 24 files.
-- One plugin folder: `%USERPROFILE%\.config\opencode\plugin\proxy\`, containing
-  `server.js` and `gui-experimental.cjs`. OpenCode's directory scan loads the
-  server half; the GUI half needs the one entry the installer adds to
-  `opencode.json`.
-- Two loopback ports while the lane runs: `127.0.0.1:41987` (proxy) and
-  `127.0.0.1:41988` (control). Both are bound by the plugin inside
-  `opencode-cli.exe` and released when that process exits. No external
-  interface, no adapter, no route, no DNS change.
-- WARP connect and disconnect. If the daemon answers and reports
-  `Disconnected`, the launcher runs one `warp-cli connect` and verifies it by
-  status readback. At session end it runs `warp-cli disconnect` and waits for
-  `Disconnected`. A journaled rotation may disconnect and connect in between.
-  Connecting is machine-wide, so every application uses WARP while the session
-  runs.
-- Proxy environment variables in the launcher's process tree only:
-  `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their lowercase forms. They are
-  not written to a file, the registry, a profile or system settings, so ending
-  the tree removes them.
-- Two `proxy.exe` processes while the session runs: the launcher and an idle
-  reaper. If the launcher is killed, the reaper disconnects WARP and finalises
-  the journal within 20 s, then exits.
+- Windows 10 or 11, x64.
+- Go 1.27 or newer.
+- Node.js 22 or newer with `npm`.
+- OpenCode Desktop 2.x.
+- Cloudflare WARP installed, with `warp-cli.exe` available. The WARP service must
+  already be running; this product never installs, starts or stops it.
+- PowerShell 5.1. No elevation is needed.
 
-## What it never changes
+## Build
 
-- No firewall rule, no registry key, no PATH entry, no scheduled task, no
-  service, no driver, no `hosts` edit, no system proxy setting.
-- The WARP service is never installed, started or stopped by this product.
-  Starting `CloudflareWARP` once is a user action, because its service
-  permissions do not allow an unelevated start. Its start type is `Automatic`,
-  so that one start survives reboots.
-- No elevation. Everything is user scope and never asks for UAC.
-- No other application's configuration, and no OpenCode drafts or history.
+```powershell
+if (-not (Test-Path app)) { New-Item -ItemType Directory app | Out-Null }
+cd launcher
+go build -o ..\app\proxy.exe .\cmd\proxy
 
-## How to install
-
-Build both halves first:
-
-```
-cd launcher;  go build -o ..\app\proxy.exe .\cmd\proxy
-cd plugin;    npm install; npm run build
+cd ..\plugin
+npm install
+npm run build
 ```
 
-Then `powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1`.
-It copies the launcher into `%LOCALAPPDATA%\Proxy\` and the two bundles into
-`%USERPROFILE%\.config\opencode\plugin\proxy\`, then adds one entry to the global
-`opencode.json`. `-DryRun` prints the plan and changes nothing.
+Outputs: `app\proxy.exe`, `plugin\dist\server.js`, `plugin\dist\gui.cjs`.
+`plugin\dist\server.js` is the server half loaded by `opencode-cli.exe`.
+`plugin\dist\gui.cjs` is the desktop bundle.
 
-## How to start it
+## Install
 
-Start `proxy.exe`, or start OpenCode normally. Both work.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1
+```
 
-Through the launcher, the session is journaled: WARP is connected when it is
-needed and disconnected at session end, and the reaper covers a killed launcher.
+The installer copies three files, adds one plugin entry to the global
+`opencode.json`, and carries `changes.md`, `logs`, `backup` and `baseline` over
+from the previous product folder when one exists. It never reformats the config:
+the entry is inserted as text after a parse check.
 
-Without the launcher there is no journal, so WARP is left exactly as it was and
-the panel says the session is unjournaled. The lane, the panel and the traffic
-path are identical.
+Flags: `-DryRun` prints every action and changes nothing; `-NoLauncher` installs
+only the plugin; `-Source <path>` uses another repository root.
 
-## When WARP fails
+Installed layout:
 
-The lane fails open. The server module asserts the proxy environment only after
-`127.0.0.1:41987` binds, and clears all six variables if it cannot bind, if
-start throws, at unload, and on process exit. A failure never leaves a live
-proxy environment pointing at a closed port. Provider hosts are in `NO_PROXY`,
-so a lane failure cannot touch provider traffic.
+| Path | Contents |
+| --- | --- |
+| `%LOCALAPPDATA%\Proxy\` | `proxy.exe`, `token`, `state.json`, `settings.json`, `journal.json`, `changes.md`, `launcher.pid`, `logs\`, `backup\`, `baseline\` |
+| `%USERPROFILE%\.config\opencode\plugin\proxy\` | `server.js`, `gui-experimental.cjs` |
+| `%USERPROFILE%\.config\opencode\opencode.json` | one `plugins` entry naming the folder above |
 
-Recovery is a journaled rotation, and the panel offers the same ladder as a
-button. If the WARP daemon does not answer, the lane stays off and traffic stays
-direct; the panel offers `Launch WARP`.
+The plugin folder deliberately has no `package.json`: its presence changes how
+OpenCode resolves the GUI bundle.
 
-`strict` is the one opt-in exception to the direct provider route. While it is
-on, provider hosts are removed from `NO_PROXY`, so provider traffic reaches the
-listener, and the listener refuses it with `503` until WARP reports `connected`.
-Turning it off restores the direct route at once.
+## Run
 
-## How to reset
+Close OpenCode fully, then start `%LOCALAPPDATA%\Proxy\proxy.exe`. Starting
+OpenCode alone also loads the plugin and lane, but without a journal: WARP is not
+connected or disconnected, and the panel reports an unjournaled session.
 
-`reset.md` explains the manual path and the panic commands. `reset.ps1` does the
-same work: stop the launcher and the reaper, remove the installed plugin folder,
-stop any recorded OpenCode daemon whose PID, image and start time still match,
-disconnect WARP only when the last session did not end cleanly, compare the
-config files with the stored hashes, repair the old `service.json` proxy keys if
-present, move `changes.md` to `%LOCALAPPDATA%\Proxy-history\`, and delete
-`%LOCALAPPDATA%\Proxy\`.
+The GUI half hot-reloads. The server half is loaded once per `opencode-cli`
+process, so restart OpenCode after any server-side change.
 
-It is safe to run at any time, including twice, needs no elevation, and a second
-copy running at the same time prints `reset already running` and exits `3`
-without touching anything. Nothing in it needs a reboot.
+## Runtime contract
 
-## Requirements
+- `127.0.0.1:41987` is the HTTP/CONNECT proxy. It is loopback-only and has no
+  token. Any local process that finds it can use it.
+- `127.0.0.1:41988` is the control API. Every request needs
+  `Authorization: Bearer <64 lowercase hex>`, read from
+  `%LOCALAPPDATA%\Proxy\token`. A missing, malformed or stale token is `401`
+  before any work. The token is never logged, passed in argv or put in the
+  environment.
+- One lane per machine. A second OpenCode process that finds the ports taken
+  stands down without writing state or changing the environment.
+- The six proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`,
+  `http_proxy`, `NO_PROXY`, `no_proxy`) are set only in the OpenCode process
+  tree. They are never written to a file, registry or system setting.
+- Fail-open is the first rule: no live proxy environment may point at a closed
+  port. The plugin clears the six variables when it cannot bind, when it unloads
+  and on process exit. A successful bind re-asserts them.
+- Provider hosts, the OpenCode hosts, the egress-trace hosts and loopback are in
+  `NO_PROXY`. `strict` removes the provider hosts from that list so the listener
+  can refuse them with `503` until WARP reports `connected`. Turning `strict` off
+  restores the direct route at once.
+- WARP is disconnected only at a journaled session end or during a journaled
+  rotation. Nothing disconnects it on a timer or as a background repair.
 
-Windows 10 or 11, Cloudflare WARP (`warp-cli.exe`), and OpenCode Desktop 2.x. No
-Python, no Tor, no relay, and no always-on service or scheduled task.
+## Control API
 
-## Licence
+All replies are JSON. Status codes: `200` done, `202` accepted and still
+running, `400` bad request with no change, `401` unauthenticated, `404` unknown
+path, `405` wrong method, `409` the same long action is already in flight.
 
-MIT. See `LICENSE`.
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/health` | GET | Lane state, settings, issues, counters. The only proof the lane is alive. |
+| `/warp` | GET | Cached `warp-cli` status: `connected`, `disconnected`, `not_running`, `unknown`. |
+| `/log` | GET | Last 8 KiB of `lane.log`. |
+| `/control` | POST | One action from the closed set below. |
+| `/repair` | POST | Bounded repair ladder; same work as `repair_everything`. |
+
+`POST /control` body: `{ "action": "..." }`, with arguments as sibling fields.
+
+| Action | Arguments |
+| --- | --- |
+| `stop_lane` | none; enters bypass but keeps `41987` answering |
+| `resume_now` | none; refused during a rotation |
+| `rotate_now` | none; manual rotation |
+| `repair_everything` | none |
+| `restart_lane` | none; rebinds both ports and drops open streams |
+| `warp_launch` | none; starts the WARP app by one fixed path |
+| `clear_blacklist` | none |
+| `copy_diagnostics` | none; returns a JSON string |
+| `apply_fix` | `fix: string` |
+| `auto_resume` | `on: bool` |
+| `auto_repair` | `on: bool` |
+| `auto_rotate` | `on: bool`, `seconds: int` (60 to 86400) |
+| `strict` | `on: bool` |
+| `verbose_logs` | `on: bool` |
+
+Fix ids: `restart_proxy`, `rebind_port`, `connect_warp`, `repair_warp`,
+`reroll_edge`, `refresh_config`, `restart_lane`, `open_warp_app`.
+
+The default rotation interval is 300 seconds. The panel accepts `5m`, `90s`,
+`1h 30m`, `2:30` and `1.5m`; anything outside 60 seconds to 24 hours is rejected.
+
+## Files and recovery
+
+- `journal.json` is the recovery record, owned only by the launcher. A corrupt
+  file is quarantined and replaced, never deleted. Only
+  `session_end: true` with `warp_left_connected: false` is clean; every other
+  state, including unreadable, means a reset is due.
+- `state.json` is a liveness hint, not proof. It is written atomically and may be
+  stale; only `/health` proves the lane is alive.
+- `settings.json` holds the persisted toggles and rotation interval.
+- `changes.md` is the append-only audit trail, one JSON object per line with ten
+  fields: `id`, `phase`, `time`, `actor`, `action`, `from`, `to`, `location`,
+  `revert`, `result`. Writers share `changes.lock`. At 1 MB it rotates to
+  `changes-<UTC>.md`; rotations are never deleted by the product.
+- `lane.log` and `launcher.log` rotate hourly, at most 24 files each.
+- A second `proxy.exe` runs as `--reaper <pid>` and finalises a killed launcher:
+  disconnect WARP, verify, delete the token, rewrite the journal, exit.
+
+## Verify
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
+```
+
+It runs the TypeScript typecheck and build, the GUI registration shape check,
+`gofmt`, `go build`, `go vet`, and both installer and reset dry runs. A pass
+prints `ALL CHECKS PASS`. Do not add a check that starts OpenCode, WARP or the
+lane.
+
+## Reset
+
+`reset.ps1` returns the machine to stock OpenCode plus stock WARP. It stops the
+launcher and reaper, removes the installed plugin folders and plugin entries,
+stops a recorded leaked OpenCode daemon only when PID, image and start time still
+match, disconnects WARP only when the last session did not end cleanly, repairs
+legacy `service.json` proxy keys after a backup, preserves the change logs, and
+deletes the product folders.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\reset.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\reset.ps1
+```
+
+Flags: `-DryRun`, `-Force` (run while OpenCode is open, stop leftover legacy
+processes), `-KeepLogs`, `-RemoveLegacyFirewall`, `-RemoveLegacyTasks`.

@@ -20,7 +20,7 @@
     alone. It also repairs the one legacy damage the old product could do, proxy
     keys written into service.json, after taking a backup.
 
-    See reset.md for the human version and the manual path.
+    See README.md for the reset contract.
 #>
 [CmdletBinding()]
 param(

@@ -24,7 +24,7 @@
     -NoLauncher     skip the launcher copy, install the plugin only
     -Source <path>  repository root, defaults to the parent of this script
 
-    See reset.md for the removal path.
+    See README.md for the removal path.
 #>
 [CmdletBinding()]
 param(
@@ -65,7 +65,7 @@ function Get-Sha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
 
-# The audit trail from docs/PROTOCOL.md section 16. An append that fails is one
+# The audit trail described in README.md. An append that fails is one
 # warning, never a failed install: the copy already happened.
 function New-ChangeId { return [guid]::NewGuid().ToString('N') }
 
@@ -228,6 +228,10 @@ function Register-Plugin([string]$file, [string]$entry) {
 
 function Install-File([string]$from, [string]$to) {
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+        if ($DryRun) {
+            Write-Plan ('build output absent: ' + $from + ' (build before a real install)')
+            return
+        }
         Write-Warn ('missing build output: ' + $from)
         return
     }

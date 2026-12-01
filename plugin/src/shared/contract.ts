@@ -1,5 +1,5 @@
 /**
- * Wire contract for the Proxy lane, transcribed from docs/PROTOCOL.md.
+ * Wire contract for the Proxy lane. See README.md.
  * Types only plus plain constants: no imports and no side effects.
  */
 
