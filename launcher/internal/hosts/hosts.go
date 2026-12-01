@@ -31,6 +31,85 @@ type List []string
 // String joins the entries the way a NO_PROXY value is written.
 func (l List) String() string { return strings.Join(l, ",") }
 
+// stripJSONC removes comments and trailing commas, both of which OpenCode
+// accepts and encoding/json does not. String contents are copied verbatim.
+func stripJSONC(raw []byte) []byte {
+	nextSignificant := func(from int) byte {
+		j := from
+		for {
+			for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\r' || raw[j] == '\n') {
+				j++
+			}
+			if j+1 < len(raw) && raw[j] == '/' && raw[j+1] == '/' {
+				for j < len(raw) && raw[j] != '\n' {
+					j++
+				}
+				continue
+			}
+			if j+1 < len(raw) && raw[j] == '/' && raw[j+1] == '*' {
+				j += 2
+				for j+1 < len(raw) && !(raw[j] == '*' && raw[j+1] == '/') {
+					j++
+				}
+				j += 2
+				continue
+			}
+			break
+		}
+		if j < len(raw) {
+			return raw[j]
+		}
+		return 0
+	}
+	out := make([]byte, 0, len(raw))
+	inStr := false
+	esc := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if inStr {
+			out = append(out, ch)
+			if esc {
+				esc = false
+			} else if ch == '\\' {
+				esc = true
+			} else if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inStr = true
+			out = append(out, ch)
+			continue
+		}
+		if ch == '/' && i+1 < len(raw) {
+			switch raw[i+1] {
+			case '/':
+				for i < len(raw) && raw[i] != '\n' {
+					i++
+				}
+				out = append(out, '\n')
+				continue
+			case '*':
+				i += 2
+				for i+1 < len(raw) && !(raw[i] == '*' && raw[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		if ch == ',' {
+			next := nextSignificant(i + 1)
+			if next == '}' || next == ']' {
+				continue
+			}
+		}
+		out = append(out, ch)
+	}
+	return out
+}
+
 // Load reads providers.*.settings.baseURL and returns the bypass list. The
 // returned error describes the config problem but the list is still usable.
 func Load(configPath string) (List, error) {
@@ -50,7 +129,7 @@ func Load(configPath string) (List, error) {
 		loadErr = fmt.Errorf("read %s: %w", configPath, err)
 	} else {
 		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
+		if err := json.Unmarshal(stripJSONC(raw), &doc); err != nil {
 			loadErr = fmt.Errorf("parse %s: %w", configPath, err)
 		} else {
 			block, ok := doc["providers"].(map[string]any)

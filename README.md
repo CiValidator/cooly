@@ -61,8 +61,11 @@ install cannot replace it.
 The installer copies three files (two with `-NoLauncher`), adds one plugin entry to the global
 `opencode.json`, creates a `Proxy` shortcut on the desktop, and carries
 `changes.md`, `logs`, `backup` and `baseline` over from the previous product
-folder when one exists. It never reformats the config: the entry is inserted as
-text after a parse check.
+folder when one exists. The new plugin is installed and registered before the
+old one is removed, so a failure leaves the previous install usable. It never
+reformats the config: the entry is inserted as text after a parse check. JSONC
+configs with comments and trailing commas are accepted, and the old change log
+is kept as `changes-legacy.md` when `changes.md` already exists.
 
 Flags: `-DryRun` prints every action and changes nothing; `-NoLauncher` installs
 only the plugin; `-Source <path>` uses another repository root.
@@ -171,7 +174,9 @@ rejected whenever it is present.
   `changes-<UTC>.md`; rotations are never deleted by the product.
 - `lane.log` and `launcher.log` rotate hourly, at most 24 files each.
 - A second `proxy.exe` runs as `--reaper <pid>` and finalises a killed launcher:
-  disconnect WARP, verify, delete the token, rewrite the journal, exit.
+  take the lane mutex, record the stop, disconnect WARP, verify, delete the
+  token, rewrite the journal, exit. A new launcher that owns the lane first
+  makes the reaper leave it alone.
 
 ## Verify
 
@@ -187,13 +192,14 @@ outputs exist, and runs both installer and reset dry runs. A pass prints
 ## Reset
 
 `reset.ps1` returns the machine to stock OpenCode plus stock WARP. It stops the
-launcher and reaper, removes the installed plugin folders and plugin entries,
-stops a recorded leaked OpenCode daemon only when PID, image and start time still
-match, disconnects WARP only when the last session did not end cleanly, repairs
-legacy `service.json` proxy keys after a backup, preserves the change logs, and
-deletes the product folders. If the logs cannot be preserved, or a plugin entry
-cannot be removed, it keeps the affected files and exits 1 instead of deleting
-them.
+launcher, waits briefly for the reaper to finalise on its own, and only then
+stops a reaper that is still running. It removes the installed plugin folders
+and plugin entries, stops a recorded leaked OpenCode daemon only when PID, image
+and start time still match, disconnects WARP only when the last session did not
+end cleanly, repairs legacy `service.json` proxy keys after a backup, preserves
+the change logs, and deletes the product folders. If the logs cannot be
+preserved, or a plugin entry cannot be removed, it keeps the affected files and
+exits 1 instead of deleting them.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\reset.ps1 -DryRun

@@ -64,14 +64,28 @@ func MigrateLegacy() (bool, error) {
 	return true, os.WriteFile(dst, data, 0o600)
 }
 
-// WriteToken creates a fresh 32 byte token and returns its hex form.
+// WriteToken creates a fresh 32 byte token and returns its hex form. The file
+// is swapped in whole: a reader must never see a half-written token.
 func WriteToken() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(buf)
-	if err := os.WriteFile(TokenPath(), []byte(token+"\n"), 0o600); err != nil {
+	tmp, err := os.CreateTemp(Dir(), ".token-*")
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(name, TokenPath()); err != nil {
 		return "", err
 	}
 	return token, nil

@@ -1,5 +1,6 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
 import { existsSync, readFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { CONTROL_PORT, FIX_IDS, PROXY_PORT } from '../shared/contract'
@@ -64,6 +65,70 @@ function portTaken(port: number): Promise<boolean> {
     socket.once('connect', () => done(true))
     socket.once('error', () => done(false))
   })
+}
+
+/**
+ * True only when the listener on port answers `/health` with our token. Any
+ * other local process on 41987/41988 is not an owner to stand down for.
+ */
+function laneOwner(port: number, tokenPath: string): Promise<boolean> {
+  let token = ''
+  try {
+    token = readFileSync(tokenPath, 'utf8').trim()
+  } catch {
+    return Promise.resolve(false)
+  }
+  if (!/^[0-9a-f]{64}$/.test(token)) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/health',
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}` },
+        timeout: 800,
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume()
+          done(false)
+          return
+        }
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk: string) => {
+          if (text.length < 4096) text += chunk
+        })
+        res.on('end', () => {
+          try {
+            const body = JSON.parse(text) as { state?: unknown; version?: unknown }
+            done(typeof body.state === 'string' && typeof body.version === 'string')
+          } catch {
+            done(false)
+          }
+        })
+        res.on('error', () => done(false))
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy()
+      done(false)
+    })
+    req.on('error', () => done(false))
+    req.end()
+  })
+}
+
+/** A port held by anything other than this product's lane. */
+async function foreignPort(): Promise<boolean> {
+  return (await portTaken(PROXY_PORT)) || (await portTaken(CONTROL_PORT))
 }
 
 export interface LaneOptions {
@@ -1055,12 +1120,17 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
     // Another OpenCode server may already own the ports. Either port counts:
     // a half-bound owner still owns the lane's identity. Check before binding so
-    // this copy never writes a bind error it is not responsible for.
-    if ((await portTaken(PROXY_PORT)) || (await portTaken(CONTROL_PORT))) {
-      passive = true
-      lnState = 'bypass'
-      o.log.info('lane', 'another Proxy lane owns the ports; standing down')
-      return
+    // this copy never writes a bind error it is not responsible for. Only a
+    // listener that answers `/health` with our token is an owner; any other
+    // process holding the port is left for the bind to report.
+    if (await foreignPort()) {
+      if (await laneOwner(CONTROL_PORT, tokenFile)) {
+        passive = true
+        lnState = 'bypass'
+        o.log.info('lane', 'another Proxy lane owns the ports; standing down')
+        return
+      }
+      o.log.warn('lane', 'a process that is not this lane holds a lane port')
     }
 
     const bound = await bindProxy('start')
@@ -1076,15 +1146,18 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       assertLaneEnv(noProxy)
       lnState = 'running'
       if (!existsSync(o.journalPath)) o.log.warn('lane', 'no journal yet; the launcher did not run')
-    } else if ((await portTaken(CONTROL_PORT)) || (await portTaken(PROXY_PORT))) {
+    } else if (await foreignPort()) {
       // Two OpenCode servers can run at once: the desktop's own and a terminal
       // one. Only one lane can hold the ports, and its proxy is the one the
       // process environment already names. This copy stands down quietly and
       // leaves state.json, the timers and the environment to the owner.
-      passive = true
-      lnState = 'bypass'
-      o.log.info('lane', 'another Proxy lane owns the ports; standing down')
-      return
+      if (await laneOwner(CONTROL_PORT, tokenFile)) {
+        passive = true
+        lnState = 'bypass'
+        o.log.info('lane', 'another Proxy lane owns the ports; standing down')
+        return
+      }
+      enterBypass('port 41987 unavailable')
     } else {
       enterBypass('port 41987 unavailable')
     }

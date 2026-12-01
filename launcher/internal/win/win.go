@@ -24,6 +24,13 @@ const (
 
 	// CreateNoWindow keeps the reaper from taking a console window.
 	CreateNoWindow = 0x08000000
+
+	// CreateSuspended starts the child before it can spawn anything, so the job
+	// assignment below cannot miss a grandchild.
+	CreateSuspended = 0x00000004
+
+	snapThread          = 0x00000004
+	threadSuspendResume = 0x0002
 )
 
 var (
@@ -33,6 +40,11 @@ var (
 	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
 	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
 	procSetLastError             = kernel32.NewProc("SetLastError")
+	procThread32First            = kernel32.NewProc("Thread32First")
+	procThread32Next             = kernel32.NewProc("Thread32Next")
+	procOpenThread               = kernel32.NewProc("OpenThread")
+	procResumeThread             = kernel32.NewProc("ResumeThread")
+	procSetConsoleCtrlHandler    = kernel32.NewProc("SetConsoleCtrlHandler")
 )
 
 // Acquire creates or opens a named mutex. already reports that another process
@@ -105,6 +117,16 @@ type jobExtendedLimit struct {
 	PeakJobMemoryUsed     uintptr
 }
 
+type threadEntry struct {
+	Size     uint32
+	Usage    uint32
+	ThreadID uint32
+	OwnerPID uint32
+	BasePri  int32
+	DeltaPri int32
+	Flags    uint32
+}
+
 // Job is a kill-on-close job object; closing it kills every member process.
 type Job struct {
 	h    syscall.Handle
@@ -154,6 +176,65 @@ func (j *Job) Close() error {
 		err = syscall.CloseHandle(j.h)
 	})
 	return err
+}
+
+// Resume releases the main thread of a process started with CreateSuspended.
+func Resume(pid int) error {
+	snap, err := syscall.CreateToolhelp32Snapshot(snapThread, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(snap)
+	var entry threadEntry
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	ok, _, callErr := procThread32First.Call(uintptr(snap), uintptr(unsafe.Pointer(&entry)))
+	if ok == 0 {
+		return callErr
+	}
+	for {
+		if int(entry.OwnerPID) == pid {
+			h, _, openErr := procOpenThread.Call(threadSuspendResume, 0, uintptr(entry.ThreadID))
+			if h == 0 {
+				return openErr
+			}
+			count, _, resumeErr := procResumeThread.Call(h)
+			syscall.CloseHandle(syscall.Handle(h))
+			if uint32(count) == 0xffffffff {
+				return resumeErr
+			}
+			return nil
+		}
+		ok, _, callErr = procThread32Next.Call(uintptr(snap), uintptr(unsafe.Pointer(&entry)))
+		if ok == 0 {
+			return callErr
+		}
+	}
+}
+
+// ConsoleClose runs fn on console close, logoff or shutdown. Windows kills the
+// process when the handler returns, so fn gets a bounded moment to finish.
+func ConsoleClose(fn func()) error {
+	callback := syscall.NewCallback(func(ctrlType uint32) uintptr {
+		switch ctrlType {
+		case 2, 5, 6: // close, logoff, shutdown
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				fn()
+			}()
+			select {
+			case <-done:
+			case <-time.After(4 * time.Second):
+			}
+			return 1
+		}
+		return 0
+	})
+	ok, _, err := procSetConsoleCtrlHandler.Call(callback, 1)
+	if ok == 0 {
+		return err
+	}
+	return nil
 }
 
 // Process is one running process with the identity fields the journal records.

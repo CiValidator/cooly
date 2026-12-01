@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -74,31 +75,50 @@ func runLauncher(level, openCodePath string, noLaunch bool) int {
 		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
-	defer release()
+	defer func() { release() }()
 	if already {
 		pid := waitPID(time.Second)
-		if pid == 0 {
-			fmt.Println("lane already running")
-		} else {
-			fmt.Printf("lane already running, pid %d\n", pid)
+		// A live launcher means a real second start; report it and leave the
+		// lane alone. Otherwise the mutex is held by a reaper finishing a
+		// crashed session, and waiting is right.
+		live := false
+		if pid > 0 {
+			if p, ok := win.ProcessByPID(pid); ok {
+				live = strings.EqualFold(p.Image, "proxy.exe") && !win.WaitProcess(pid, 0)
+			}
 		}
-		return exitRunning
+		if live {
+			fmt.Printf("lane already running, pid %d\n", pid)
+			return exitRunning
+		}
+		release()
+		if !win.WaitFree(laneMutex, sessionWindow+5*time.Second, pollFree) {
+			fmt.Println("lane already running")
+			return exitRunning
+		}
+		release, already, err = win.Acquire(laneMutex)
+		if err != nil || already {
+			fmt.Println("lane already running")
+			return exitRunning
+		}
 	}
 
 	if err := config.EnsureDir(); err != nil {
 		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
+	// Publish the pid before the mutex is held for long, so a second start can
+	// tell a live launcher from a reaper finishing a crashed session.
+	if err := config.WritePID(os.Getpid()); err != nil {
+		fmt.Fprintln(os.Stderr, "Proxy: pid file:", err)
+	}
+	defer config.RemovePID()
 	log, err := logging.New(config.LogDirPath(), level, "launcher")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Proxy:", err)
 		return exitBootstrap
 	}
 	defer log.Close()
-	if err := config.WritePID(os.Getpid()); err != nil {
-		log.Warnf("pid file: %v", err)
-	}
-	defer config.RemovePID()
 	log.Infof("launcher started pid=%d version=%s", os.Getpid(), version)
 	if copied, err := config.MigrateLegacy(); err != nil {
 		log.Warnf("old change log not carried over: %v", err)
@@ -136,6 +156,14 @@ type session struct {
 	token          bool
 	journalStarted bool
 	job            *win.Job
+	endOnce        sync.Once
+	endCode        int
+}
+
+// finish runs the shutdown path exactly once, whichever event arrives first.
+func (s *session) finish() int {
+	s.endOnce.Do(func() { s.endCode = s.end() })
+	return s.endCode
 }
 
 func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) {
@@ -198,6 +226,12 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) 
 	s.journalStarted = true
 	log.Infof("journal generation %s", generation)
 
+	// A token left by an interrupted session would let the panel talk to these
+	// ports before the lane is ready; no token may outlive its session.
+	if err := config.RemoveToken(); err != nil {
+		log.Warnf("stale token: %v", err)
+	}
+
 	if err := connectWarp(log, s.ch); err != nil {
 		return s.bootstrapFail("warp connect", err)
 	}
@@ -232,6 +266,9 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) 
 
 	cmd := exec.Command(openCodePath)
 	cmd.Env = openCodeEnv(bypass)
+	// Start suspended so the job assignment happens before OpenCode can spawn a
+	// process of its own; anything it starts after Resume is inside the job.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: win.CreateSuspended}
 	if err := cmd.Start(); err != nil {
 		return s.bootstrapFail("start OpenCode", err)
 	}
@@ -240,13 +277,19 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) 
 		_ = cmd.Wait()
 		return s.bootstrapFail("job assign", err)
 	}
+	if err := win.Resume(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return s.bootstrapFail("resume OpenCode", err)
+	}
 	log.Infof("OpenCode started pid=%d", cmd.Process.Pid)
 	startReaper(log)
 
-	// Ctrl-C must reach the same verified shutdown as a normal child exit.
+	// Ctrl-C and a console close must reach the same verified shutdown as a
+	// normal child exit.
 	stop := make(chan struct{})
 	interrupted := make(chan os.Signal, 1)
-	signal.Notify(interrupted, os.Interrupt)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupted)
 	go func() {
 		select {
@@ -256,6 +299,16 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) 
 		case <-stop:
 		}
 	}()
+
+	// A closed console window is not delivered as a Go signal; Windows gives the
+	// handler a few seconds, and the end record has to be written inside them.
+	if err := win.ConsoleClose(func() {
+		log.Infof("console close received; stopping OpenCode")
+		_ = cmd.Process.Kill()
+		_ = s.finish()
+	}); err != nil {
+		log.Debugf("console close handler: %v", err)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -282,7 +335,7 @@ func launch(log *logging.Logger, openCodePath string, noLaunch bool) (code int) 
 	} else {
 		log.Infof("OpenCode exited code=0")
 	}
-	return s.end()
+	return s.finish()
 }
 
 // bootstrapFail undoes what was changed before OpenCode started and exits 4.
@@ -527,13 +580,28 @@ func runReaper(launcherPID int, level string) int {
 		}
 	}
 
+	// Hold the lane mutex while disconnect and the journal rewrite run, so a new
+	// launcher cannot connect WARP between this reaper's disconnect and its end
+	// record. Whoever owns the lane first wins; a newer launcher keeps the lane.
+	releaseLane, laneHeld, laneErr := win.Acquire(laneMutex)
+	if laneErr != nil {
+		log.Warnf("lane mutex: %v", laneErr)
+	} else if laneHeld {
+		log.Infof("a launcher owns the lane; the reaper stands down")
+		return exitOK
+	} else {
+		defer releaseLane()
+	}
+
 	j, readErr := jr.Read()
 	now := time.Now()
 	if readErr == nil && j.Clean() {
 		log.Debugf("journal already clean")
 		return exitOK
 	}
-	if deadline.IsZero() {
+	// A session that ended long ago would otherwise leave the disconnect with an
+	// already-expired deadline.
+	if deadline.IsZero() || !deadline.After(now) {
 		deadline = now.Add(sessionWindow)
 	}
 
@@ -547,6 +615,12 @@ func runReaper(launcherPID int, level string) int {
 			log.Errorf("journal generation: %v", err)
 			return exitOK
 		}
+	}
+
+	// Record the stop before the disconnect: a reset can kill this process while
+	// warp-cli is running, and the timestamp must survive that.
+	if err := jr.MarkEndedAt(now); err != nil {
+		log.Warnf("journal session_ended_at: %v", err)
 	}
 
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)

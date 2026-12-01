@@ -118,6 +118,44 @@ function parseHead(head: string): ParsedHead | null {
   }
 }
 
+/** Headers that describe this hop and must not reach the origin server. */
+const HOP_BY_HOP = new Set([
+  'connection',
+  'proxy-connection',
+  'keep-alive',
+  'proxy-authorization',
+  'proxy-authenticate',
+  'te',
+  'trailer',
+  'upgrade',
+])
+
+/**
+ * The lane forwards one request per connection: it does not track pipelining,
+ * so keep-alive would leave the client waiting on a request nobody parses.
+ * `Connection` also names extra hop-by-hop headers that must be dropped.
+ */
+function forwardHeaders(headers: string): string {
+  const drop = new Set(HOP_BY_HOP)
+  const lines = headers ? headers.split('\r\n') : []
+  for (const line of lines) {
+    const colon = line.indexOf(':')
+    if (colon <= 0) continue
+    if (line.slice(0, colon).trim().toLowerCase() !== 'connection') continue
+    for (const token of line.slice(colon + 1).split(',')) {
+      const value = token.trim().toLowerCase()
+      if (value) drop.add(value)
+    }
+  }
+  const kept = lines.filter((line) => {
+    const colon = line.indexOf(':')
+    if (colon <= 0) return false
+    return !drop.has(line.slice(0, colon).trim().toLowerCase())
+  })
+  kept.push('Connection: close')
+  return kept.join('\r\n')
+}
+
 function splitAuthority(text: string): { host: string; port: number } | null {
   if (!text || /[\s/]/.test(text)) return null
   let host = ''
@@ -396,7 +434,8 @@ export function createProxy(options: ProxyOptions): ProxyHandle {
   ): void {
     open(client, host, port, started, false, release, (upstream) => {
       const lines = [`${parsed.method} ${origin} ${parsed.version}`]
-      if (parsed.headers) lines.push(parsed.headers)
+      const headers = forwardHeaders(parsed.headers)
+      if (headers) lines.push(headers)
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
       if (extra.length) upstream.write(extra)
       client.pipe(upstream)

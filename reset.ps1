@@ -57,6 +57,124 @@ function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $scrip
 # A note is worth printing but needs no action, so it must not force exit 1.
 function Write-Note([string]$text)    { Write-Host ('   note  ' + $text) }
 
+# OpenCode accepts comments and trailing commas; PowerShell 5.1's parser does
+# not. Strings are copied verbatim so a `//` inside a URL stays a URL.
+function ConvertFrom-LooseJson([string]$text) {
+    $nextSignificant = {
+        param([int]$from)
+        $j = $from
+        while ($true) {
+            while ($j -lt $text.Length -and [char]::IsWhiteSpace($text[$j])) { $j++ }
+            if ($j + 1 -lt $text.Length -and $text[$j] -eq '/' -and $text[$j + 1] -eq '/') {
+                while ($j -lt $text.Length -and $text[$j] -ne "`n") { $j++ }
+                continue
+            }
+            if ($j + 1 -lt $text.Length -and $text[$j] -eq '/' -and $text[$j + 1] -eq '*') {
+                $j += 2
+                while ($j + 1 -lt $text.Length -and -not ($text[$j] -eq '*' -and $text[$j + 1] -eq '/')) { $j++ }
+                $j += 2
+                continue
+            }
+            break
+        }
+        if ($j -lt $text.Length) { return [char]$text[$j] }
+        return [char]0
+    }
+    $sb = New-Object System.Text.StringBuilder
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        $ch = $text[$i]
+        if ($inStr) {
+            [void]$sb.Append($ch)
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true; [void]$sb.Append($ch); continue }
+        if ($ch -eq '/' -and $i + 1 -lt $text.Length) {
+            $next = $text[$i + 1]
+            if ($next -eq '/') {
+                while ($i -lt $text.Length -and $text[$i] -ne "`n") { $i++ }
+                [void]$sb.Append("`n")
+                continue
+            }
+            if ($next -eq '*') {
+                $i += 2
+                while ($i + 1 -lt $text.Length -and -not ($text[$i] -eq '*' -and $text[$i + 1] -eq '/')) { $i++ }
+                $i++
+                continue
+            }
+        }
+        if ($ch -eq ',') {
+            $after = & $nextSignificant ($i + 1)
+            if ($after -eq '}' -or $after -eq ']') { continue }
+        }
+        [void]$sb.Append($ch)
+    }
+    return ($sb.ToString() | ConvertFrom-Json -ErrorAction Stop)
+}
+
+# A same-length copy with comment characters blanked, so a key search cannot
+# match text inside a comment while the indices still point into the raw file.
+function Get-JsoncMask([string]$text) {
+    $chars = $text.ToCharArray()
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        $ch = $chars[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true; continue }
+        if ($ch -eq '/' -and $i + 1 -lt $chars.Length) {
+            if ($chars[$i + 1] -eq '/') {
+                while ($i -lt $chars.Length -and $chars[$i] -ne "`n") { $chars[$i] = ' '; $i++ }
+                continue
+            }
+            if ($chars[$i + 1] -eq '*') {
+                $chars[$i] = ' '
+                $chars[$i + 1] = ' '
+                $i += 2
+                while ($i + 1 -lt $chars.Length -and -not ($chars[$i] -eq '*' -and $chars[$i + 1] -eq '/')) {
+                    $chars[$i] = ' '
+                    $i++
+                }
+                if ($i -lt $chars.Length) { $chars[$i] = ' ' }
+                if ($i + 1 -lt $chars.Length) { $chars[$i + 1] = ' ' }
+                $i++
+                continue
+            }
+        }
+    }
+    return (-join $chars)
+}
+
+# True when the match sits directly inside the root object, so a nested
+# "plugins" key is never mistaken for the top-level one.
+function Test-TopLevelKey([string]$text, [int]$index) {
+    $depth = 0
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $index; $i++) {
+        $ch = $text[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true }
+        elseif ($ch -eq '{' -or $ch -eq '[') { $depth++ }
+        elseif ($ch -eq '}' -or $ch -eq ']') { $depth-- }
+    }
+    return ($depth -eq 1)
+}
+
 function Invoke-Step([string]$description, [scriptblock]$action) {
     if ($DryRun) { Write-Plan $description; return }
     & $action
@@ -224,7 +342,20 @@ if ($runningOpenCode.Count -eq 0) {
 }
 
 Write-Section 'stop our processes'
-$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { @('proxy', 'cooly') -contains $_.ProcessName.ToLower() })
+# Name alone is not identity: another tool can be called proxy.exe. Only an image
+# inside one of this product's folders is stopped.
+function Test-OurImage([object]$proc) {
+    if (@('proxy', 'cooly') -notcontains $proc.ProcessName.ToLower()) { return $false }
+    try {
+        $image = [string]$proc.Path
+        if ([string]::IsNullOrWhiteSpace($image)) { return $false }
+        foreach ($base in @($root, $legacyRoot, $legacy)) {
+            if ($image.StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    } catch { }
+    return $false
+}
+$ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { Test-OurImage $_ })
 if ($ours.Count -eq 0) {
     Write-Skip 'no Proxy or legacy cooly process is running'
 } else {
@@ -248,8 +379,19 @@ if ($ours.Count -eq 0) {
     if ($reapers.Count -eq 0) {
         Write-Skip 'no Proxy reaper is running'
     } else {
-        Invoke-Step ('stop ' + $reapers.Count + ' Proxy reaper process(es)') {
-            foreach ($proc in $reapers) { Stop-OurProcess $proc 'reaper' }
+        # The reaper only finalises a session the launcher did not close. With
+        # the launcher gone it exits on its own within its 20 s window, so give
+        # it a moment before killing a disconnect or journal rewrite mid-flight.
+        if (-not $DryRun) {
+            Wait-Process -Id ($reapers | ForEach-Object { $_.Id }) -Timeout 8 -ErrorAction SilentlyContinue
+            $reapers = @($reapers | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue })
+        }
+        if ($reapers.Count -eq 0) {
+            Write-Ok 'the reaper finished on its own'
+        } else {
+            Invoke-Step ('stop ' + $reapers.Count + ' Proxy reaper process(es)') {
+                foreach ($proc in $reapers) { Stop-OurProcess $proc 'reaper' }
+            }
         }
     }
 }
@@ -272,8 +414,8 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     catch { Write-Warn ('could not read ' + $configFile + ': ' + $_.Exception.Message); $script:entryRemovalFailed = $true }
     $configDoc = $null
     if ($configRaw) {
-        try { $configDoc = $configRaw | ConvertFrom-Json -ErrorAction Stop }
-        catch { Write-Warn ($configFile + ' is not plain JSON; remove its plugin entry by hand'); $script:entryRemovalFailed = $true }
+        try { $configDoc = ConvertFrom-LooseJson $configRaw }
+        catch { Write-Warn ($configFile + ' is not JSON or JSONC; remove its plugin entry by hand'); $script:entryRemovalFailed = $true }
     }
     if ($null -ne $configDoc) {
         $kept = @()
@@ -296,15 +438,21 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
                 try {
                     # Cut the one string out of the array as text and leave the
                     # rest of the file alone; a ConvertTo-Json round trip would
-                    # reformat the user's providers and keys.
-                    $key = [regex]::Match($configRaw, '"plugins"\s*:\s*\[')
+                    # reformat the user's providers and keys. A comment-blanked
+                    # copy is searched so a commented key is never edited.
+                    $mask = Get-JsoncMask $configRaw
+                    $key = $null
+                    foreach ($candidate in [regex]::Matches($mask, '"plugins"\s*:\s*\[')) {
+                        if (Test-TopLevelKey $mask $candidate.Index) { $key = $candidate; break }
+                    }
+                    if ($null -eq $key) { throw 'the top-level plugins array was not found' }
                     $start = $key.Index + $key.Length
                     $depth = 1
                     $i = $start
                     $inStr = $false
                     $esc = $false
-                    while ($i -lt $configRaw.Length) {
-                        $ch = $configRaw[$i]
+                    while ($i -lt $mask.Length) {
+                        $ch = $mask[$i]
                         if ($inStr) {
                             if ($esc) { $esc = $false }
                             elseif ($ch -eq '\') { $esc = $true }
@@ -326,7 +474,7 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
                         $newInner = [regex]::Replace($newInner, $pattern, '')
                     }
                     $next = $configRaw.Substring(0, $start) + $newInner + $configRaw.Substring($i)
-                    $after = $next | ConvertFrom-Json -ErrorAction Stop
+                    $after = ConvertFrom-LooseJson $next
                     # Text replacement must be proven, not assumed: a surviving
                     # entry plus a deleted plugin folder is a dangling config.
                     foreach ($item in @($after.plugins)) {

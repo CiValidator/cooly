@@ -75,6 +75,66 @@ function normaliseHost(value: string): string | null {
 }
 
 /**
+ * OpenCode accepts comments and trailing commas, JSON.parse does not. Strings
+ * are copied verbatim, so a `//` inside a URL is never read as a comment.
+ */
+function stripJsonc(text: string): string {
+  const nextSignificant = (from: number): string => {
+    let j = from
+    for (;;) {
+      while (j < text.length && /\s/.test(text[j] ?? '')) j++
+      if (text[j] === '/' && text[j + 1] === '/') {
+        while (j < text.length && text[j] !== '\n') j++
+        continue
+      }
+      if (text[j] === '/' && text[j + 1] === '*') {
+        j += 2
+        while (j + 1 < text.length && !(text[j] === '*' && text[j + 1] === '/')) j++
+        j += 2
+        continue
+      }
+      break
+    }
+    return text[j] ?? ''
+  }
+  let out = ''
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] ?? ''
+    if (inStr) {
+      out += ch
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+      out += ch
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      out += '\n'
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2
+      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++
+      i++
+      continue
+    }
+    if (ch === ',') {
+      const next = nextSignificant(i + 1)
+      if (next === '}' || next === ']') continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/**
  * Hosts from `opencode.json`. A missing or unreadable file reports no hosts at
  * all; the caller still gets the built-in bypass entries from `bypassList`.
  */
@@ -88,7 +148,7 @@ export function providerHosts(configPath: string): string[] {
 
   let root: unknown
   try {
-    root = JSON.parse(text)
+    root = JSON.parse(stripJsonc(text))
   } catch {
     return []
   }

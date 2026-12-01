@@ -61,6 +61,103 @@ function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $scrip
 # A note is worth printing but needs no action, so it must not force exit 1.
 function Write-Note([string]$text)    { Write-Host ('   note  ' + $text) }
 
+# OpenCode accepts comments and trailing commas; PowerShell 5.1's parser does
+# not. Strings are copied verbatim so a `//` inside a URL stays a URL.
+function ConvertFrom-LooseJson([string]$text) {
+    $nextSignificant = {
+        param([int]$from)
+        $j = $from
+        while ($true) {
+            while ($j -lt $text.Length -and [char]::IsWhiteSpace($text[$j])) { $j++ }
+            if ($j + 1 -lt $text.Length -and $text[$j] -eq '/' -and $text[$j + 1] -eq '/') {
+                while ($j -lt $text.Length -and $text[$j] -ne "`n") { $j++ }
+                continue
+            }
+            if ($j + 1 -lt $text.Length -and $text[$j] -eq '/' -and $text[$j + 1] -eq '*') {
+                $j += 2
+                while ($j + 1 -lt $text.Length -and -not ($text[$j] -eq '*' -and $text[$j + 1] -eq '/')) { $j++ }
+                $j += 2
+                continue
+            }
+            break
+        }
+        if ($j -lt $text.Length) { return [char]$text[$j] }
+        return [char]0
+    }
+    $sb = New-Object System.Text.StringBuilder
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        $ch = $text[$i]
+        if ($inStr) {
+            [void]$sb.Append($ch)
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true; [void]$sb.Append($ch); continue }
+        if ($ch -eq '/' -and $i + 1 -lt $text.Length) {
+            $next = $text[$i + 1]
+            if ($next -eq '/') {
+                while ($i -lt $text.Length -and $text[$i] -ne "`n") { $i++ }
+                [void]$sb.Append("`n")
+                continue
+            }
+            if ($next -eq '*') {
+                $i += 2
+                while ($i + 1 -lt $text.Length -and -not ($text[$i] -eq '*' -and $text[$i + 1] -eq '/')) { $i++ }
+                $i++
+                continue
+            }
+        }
+        if ($ch -eq ',') {
+            $after = & $nextSignificant ($i + 1)
+            if ($after -eq '}' -or $after -eq ']') { continue }
+        }
+        [void]$sb.Append($ch)
+    }
+    return ($sb.ToString() | ConvertFrom-Json -ErrorAction Stop)
+}
+
+# A same-length copy with comment characters blanked, so a key search cannot
+# match text inside a comment while the indices still point into the raw file.
+function Get-JsoncMask([string]$text) {
+    $chars = $text.ToCharArray()
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        $ch = $chars[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true; continue }
+        if ($ch -eq '/' -and $i + 1 -lt $chars.Length) {
+            if ($chars[$i + 1] -eq '/') {
+                while ($i -lt $chars.Length -and $chars[$i] -ne "`n") { $chars[$i] = ' '; $i++ }
+                continue
+            }
+            if ($chars[$i + 1] -eq '*') {
+                $chars[$i] = ' '
+                $chars[$i + 1] = ' '
+                $i += 2
+                while ($i + 1 -lt $chars.Length -and -not ($chars[$i] -eq '*' -and $chars[$i + 1] -eq '/')) {
+                    $chars[$i] = ' '
+                    $i++
+                }
+                if ($i -lt $chars.Length) { $chars[$i] = ' ' }
+                if ($i + 1 -lt $chars.Length) { $chars[$i + 1] = ' ' }
+                $i++
+                continue
+            }
+        }
+    }
+    return (-join $chars)
+}
+
 # True when the match sits directly inside the root object, so a nested
 # "plugins" key is never mistaken for the top-level one.
 function Test-TopLevelKey([string]$text, [int]$index) {
@@ -166,12 +263,12 @@ function Register-Plugin([string]$file, [string]$entry) {
         return
     }
 
-    # A JSONC file with comments is left alone: the lane still works, and the
-    # warning names the one line to add by hand.
+    # A JSONC file with comments or trailing commas is parsed loosely so the
+    # entry can still be added; the text insert keeps the user's formatting.
     try { $raw = [IO.File]::ReadAllText($file) }
     catch { Write-Warn ('could not read ' + $file + ': ' + $_.Exception.Message); return }
-    try { $doc = $raw | ConvertFrom-Json -ErrorAction Stop }
-    catch { Write-Warn ($file + ' is not plain JSON; add ' + $want + ' to its plugins array by hand'); return }
+    try { $doc = ConvertFrom-LooseJson $raw }
+    catch { Write-Warn ($file + ' is not JSON or JSONC; add ' + $want + ' to its plugins array by hand'); return }
 
     $list = @()
     if ($null -ne $doc.plugins) { $list = @($doc.plugins) }
@@ -211,9 +308,12 @@ function Register-Plugin([string]$file, [string]$entry) {
         # ConvertTo-Json would reformat all of it.
         $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
         $quoted = '"' + $want + '"'
+        # Search a comment-blanked copy so a commented-out key is never edited;
+        # the indices still address the raw text because the copy has its size.
+        $mask = Get-JsoncMask $raw
         $key = $null
-        foreach ($candidate in [regex]::Matches($raw, '"plugins"\s*:\s*\[')) {
-            if (Test-TopLevelKey $raw $candidate.Index) { $key = $candidate; break }
+        foreach ($candidate in [regex]::Matches($mask, '"plugins"\s*:\s*\[')) {
+            if (Test-TopLevelKey $mask $candidate.Index) { $key = $candidate; break }
         }
         if ($null -ne $key) {
             $at = $key.Index + $key.Length
@@ -224,8 +324,8 @@ function Register-Plugin([string]$file, [string]$entry) {
             # A top-level key that is not an array cannot be appended to; adding a
             # second key would be valid JSON but the original value would win.
             $other = $null
-            foreach ($candidate in [regex]::Matches($raw, '"plugins"\s*:')) {
-                if (Test-TopLevelKey $raw $candidate.Index) { $other = $candidate; break }
+            foreach ($candidate in [regex]::Matches($mask, '"plugins"\s*:')) {
+                if (Test-TopLevelKey $mask $candidate.Index) { $other = $candidate; break }
             }
             if ($null -ne $other) {
                 throw 'the top-level "plugins" value is not an array; fix it by hand'
@@ -246,7 +346,7 @@ function Register-Plugin([string]$file, [string]$entry) {
         # Parse the result before replacing the original: a bad insert leaves the
         # file exactly as it was. File.Replace keeps the destination's attributes;
         # it needs a real backup name, so one is passed and then removed.
-        $null = $next | ConvertFrom-Json -ErrorAction Stop
+        $null = ConvertFrom-LooseJson $next
         [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
         $swap = $file + '.proxy.bak'
         [IO.File]::Replace($tmp, $file, $swap)
@@ -340,7 +440,7 @@ function Remove-PluginEntry([string]$file, [string]$entry) {
         $nextInner = [regex]::Replace($nextInner, $pattern + '\s*,\s*', '')
         $nextInner = [regex]::Replace($nextInner, $pattern, '')
         $next = $raw.Substring(0, $start) + $nextInner + $raw.Substring($i)
-        $null = $next | ConvertFrom-Json -ErrorAction Stop
+        $null = ConvertFrom-LooseJson $next
         $tmp = $file + '.proxy.tmp'
         [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
         $swap = $file + '.proxy.bak'
@@ -380,7 +480,33 @@ function Move-LegacyData {
         $name = Split-Path -Leaf $from
         $to = Join-Path $root $name
         if (Test-Path -LiteralPath $to) {
-            Write-Skip ('the old ' + $name + ' was not carried over; the new one already exists')
+            if ($name -ne 'changes.md') {
+                Write-Skip ('the old ' + $name + ' was not carried over; the new one already exists')
+                continue
+            }
+            # The install already wrote its own start record into changes.md.
+            # Copying over it would erase that record, so the old log is kept
+            # beside the new one.
+            $alt = Join-Path $root 'changes-legacy.md'
+            if (Test-Path -LiteralPath $alt) {
+                Write-Skip 'the old change log was already carried over as changes-legacy.md'
+                continue
+            }
+            if ($DryRun) {
+                Write-Plan ('copy ' + $from + ' -> ' + $alt)
+                continue
+            }
+            $id = New-ChangeId
+            Add-Change $id 'start' 'carry over old data' $from $alt $alt ('remove ' + $alt) 'pending'
+            try {
+                Copy-Item -LiteralPath $from -Destination $alt -Force -ErrorAction Stop
+                Write-Ok ('carried over the old change log as ' + $alt)
+                Add-Change $id 'end' 'carry over old data' $from $alt $alt ('remove ' + $alt) 'ok'
+            } catch {
+                Write-Warn ('could not carry over ' + $from + ': ' + $_.Exception.Message)
+                $carryFailed = $true
+                Add-Change $id 'end' 'carry over old data' $from $alt $alt ('remove ' + $alt) 'failed'
+            }
             continue
         }
         if ($DryRun) {
@@ -402,6 +528,13 @@ function Move-LegacyData {
             $carryFailed = $true
             Add-Change $id 'end' 'carry over old data' $from $to $to ('remove ' + $to) 'failed'
         }
+    }
+
+    $newServer = Join-Path $pluginDir 'server.js'
+    if (-not (Test-Path -LiteralPath $newServer -PathType Leaf)) {
+        # Removing the old copy now would leave no plugin at all.
+        Write-Warn ('the new plugin is missing ' + $newServer + '; the old plugin was left in place')
+        return
     }
 
     foreach ($oldPlugin in @((Join-Path $config 'plugin\cooly'), (Join-Path $config 'plugins\cooly'))) {
@@ -451,9 +584,6 @@ Write-Host 'Proxy install'
 Write-Host ('source: ' + $sourceRoot)
 if ($DryRun) { Write-Host 'mode:   dry run, nothing will be changed' }
 
-Write-Section 'previous install'
-Move-LegacyData
-
 Write-Section 'plugin'
 Install-File (Join-Path $sourceRoot 'plugin\dist\server.js') (Join-Path $pluginDir 'server.js')
 Install-File (Join-Path $sourceRoot 'plugin\dist\gui.cjs')   (Join-Path $pluginDir 'gui-experimental.cjs')
@@ -487,6 +617,11 @@ if (Test-Path -LiteralPath $other -PathType Container) {
 
 Write-Section 'registration'
 Register-Plugin (Join-Path $config 'opencode.json') $pluginDir
+
+# The new copy and its entry exist before the old product is removed, so a
+# failure here leaves the machine exactly as it was.
+Write-Section 'previous install'
+Move-LegacyData
 
 Write-Section 'launcher'
 $launcher = Join-Path $root 'proxy.exe'
