@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import type { SettingsView } from '../shared/contract'
 
-/** The five panel toggles plus the interval, which the contract persists. */
+/** The three panel toggles plus the interval, which the contract persists. */
 export type Settings = SettingsView
 
 const DEFAULTS: Settings = {

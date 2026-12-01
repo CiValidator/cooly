@@ -388,9 +388,10 @@ if ($journal -eq 'corrupt') {
 $appRunning = Test-OpenCodeRunning
 if ($sessionDaemons.Count -eq 0) {
     Write-Skip 'no OpenCode daemon recorded from a lane session'
-} elseif ($appRunning) {
+} elseif ($appRunning -and -not $Force) {
     Write-Warn 'OpenCode is running; close it so the daemon recorded from the last session can be stopped'
 } else {
+    if ($appRunning) { Write-Note 'OpenCode is running; its recorded daemon is stopped because -Force was passed' }
     $daemonImages = @('opencode-cli.exe', 'opencode-pty.exe')
     foreach ($entry in $sessionDaemons) {
         $procId = 0

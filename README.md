@@ -134,8 +134,8 @@ path, `405` wrong method, `409` the same long action is already in flight.
 | `clear_blacklist` | none |
 | `copy_diagnostics` | none; returns a JSON string |
 | `apply_fix` | `fix: string` |
-| `auto_resume` | `on: bool` |
-| `auto_repair` | `on: bool` |
+| `auto_resume` | `on: bool`; always on in the panel |
+| `auto_repair` | `on: bool`; always on in the panel |
 | `auto_rotate` | `on: bool`, `seconds: int` (60 to 86400) |
 | `strict` | `on: bool` |
 | `verbose_logs` | `on: bool` |

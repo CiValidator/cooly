@@ -72,7 +72,9 @@ try {
     Report 'installer dry run' $LASTEXITCODE
 
     Section 'reset dry run'
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'reset.ps1') -DryRun
+    # -Force keeps the check usable while a session is open; a real reset still
+    # refuses without it.
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'reset.ps1') -DryRun -Force
     Report 'reset dry run' $LASTEXITCODE
 } finally {
     Pop-Location

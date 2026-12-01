@@ -441,7 +441,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     add(
       'chats',
       `${health.resume?.pending ?? 0} waiting${health.resume?.available ? '' : ' (manual)'}`,
-      'Replies that a rotation interrupted and that are waiting to continue. With auto-resume on, the lane continues them by itself; otherwise you press Resume.',
+      'Replies that a rotation interrupted and that are waiting to continue. The lane continues them by itself within a few seconds.',
     )
     if (health.wall_pause_until) {
       add(
@@ -503,18 +503,6 @@ export function mountPanel(use: UseProxy): HTMLElement {
       toggles.append(row)
     }
     switchRow(
-      'auto-resume',
-      'When on, a reply that a rotation cut off is continued automatically. When off, it waits and you press Resume.',
-      settings.auto_resume === true,
-      () => void post(use, { action: 'auto_resume', on: !settings.auto_resume }),
-    )
-    switchRow(
-      'auto-repair',
-      'When on, the lane checks its own local listener every 20 seconds and starts it again if it died. It never reconnects WARP behind your back.',
-      settings.auto_repair === true,
-      () => void post(use, { action: 'auto_repair', on: !settings.auto_repair }),
-    )
-    switchRow(
       'strict',
       'When on, everything, including the model provider, goes through the tunnel. If WARP is not confirmed connected, requests are refused instead of quietly going direct. Leave it off unless you need that.',
       settings.strict === true,
@@ -551,7 +539,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
   actions.append(
     action(
       'Rotate',
-      'Ask WARP for a new address now. Open replies are cut and picked up again by auto-resume.',
+      'Ask WARP for a new address now. Open replies are cut and picked up again automatically.',
       () => void post(use, { action: 'rotate_now' }),
     ),
     action(
