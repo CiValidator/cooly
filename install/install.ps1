@@ -383,7 +383,7 @@ function Move-LegacyData {
     if ($DryRun) { Write-Plan ('delete the old product folder ' + $legacyRoot); return }
     $oldRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName.ToLower() -eq 'cooly' })
     if ($oldRunning.Count -gt 0) {
-        Write-Note ('the old product is still running; close it and run reset.ps1 to remove ' + $legacyRoot)
+        Write-Note ('the old product is still running; close it and run this installer again to remove ' + $legacyRoot)
         return
     }
     try {
