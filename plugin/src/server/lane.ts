@@ -83,6 +83,9 @@ export interface LaneOptions {
 export interface LaneHandle {
   start(): Promise<void>
   stop(): Promise<void>
+  setResume(resume: LaneOptions['resume']): void
+  /** Last synchronous write for the process exit hook. */
+  finalize(): void
 }
 
 const FIX_LABEL: Record<FixId, string> = {
@@ -98,8 +101,8 @@ const FIX_LABEL: Record<FixId, string> = {
 
 function tailOf(file: string, bytes: number): string {
   try {
-    const text = readFileSync(file, 'utf8')
-    return text.length <= bytes ? text : text.slice(text.length - bytes)
+    const raw = readFileSync(file)
+    return (raw.length <= bytes ? raw : raw.subarray(raw.length - bytes)).toString('utf8')
   } catch {
     return ''
   }
@@ -116,6 +119,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         onMissing: () => o.log.info('guard', 'host log not found; only the probe can see a wall'),
       })
   const tokenFile = join(o.dir, 'token')
+  /** Replaced on a plugin reload so walled chats use the live host client. */
+  let resume = o.resume
   const stored = loadSettings(o.dir)
   const settings: SettingsView = { ...stored }
 
@@ -135,6 +140,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let rotationCount = 0
   let lastRotationAt = 0
   let deferSince = 0
+  /** Set only when bypass came from a failure, so auto-repair may retry it. */
+  let bypassByFailure = false
   let generation: string | null = null
   let probeTimer: ReturnType<typeof setInterval> | null = null
   let rotateTimer: ReturnType<typeof setInterval> | null = null
@@ -142,7 +149,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let rotating = false
   let repairing = false
   /** One probe at a time: the timer and a repair ladder can both ask. */
-  let probing = false
+  let probing: Promise<void> | null = null
   let stopped = false
   /** A second OpenCode server whose ports another lane already owns. */
   let passive = false
@@ -329,7 +336,12 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     return list
   }
 
-  const health = (): Health => ({
+  const health = (): Health => {
+    // The launcher or reaper can rewrite the journal mid-session; a cached
+    // generation would then name a record that no longer exists.
+    const current = readGeneration()
+    if (current !== null) generation = current
+    return {
     state: lnState,
     mode,
     pid: process.pid,
@@ -349,7 +361,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     warp_cli: warp.cli(),
     settings: { ...settings },
     issues: issues(),
-  })
+    }
+  }
 
   const reply = (
     action: ControlReply['action'],
@@ -359,6 +372,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   ): ControlReply => ({ action, accepted, state: lnState, message, ...extra })
 
   const setMode = (next: Mode, why: string) => {
+    if (next === 'lane') bypassByFailure = false
     if (mode === next) return
     mode = next
     since = stamp()
@@ -367,7 +381,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
   const persistSettings = () => {
     try {
-      saveSettings(o.dir, { ...settings })
+      if (!saveSettings(o.dir, { ...settings })) {
+        o.log.warn('lane', 'settings were not saved; the change lasts until this session ends')
+      }
     } catch (err) {
       o.log.warn('lane', `settings write failed: ${(err as Error).message}`)
     }
@@ -410,6 +426,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let binding: Promise<boolean> | null = null
 
   const bindProxy = (why: string): Promise<boolean> => {
+    // A late caller after stop must not bind a socket nobody will close.
+    if (stopped) return Promise.resolve(false)
     if (proxy) return Promise.resolve(true)
     // One binder at a time: resume, repair and restart can all ask at once.
     if (binding !== null) return binding
@@ -454,6 +472,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let openingControl: Promise<boolean> | null = null
 
   const openControl = async (): Promise<boolean> => {
+    if (stopped) return false
     if (control) return true
     // Two callers (auto-repair and a restart) must not race: the loser would
     // otherwise close or overwrite the listener the winner just bound.
@@ -487,6 +506,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
 
   /** A live proxy environment aimed at a closed port is the one forbidden state. */
   const enterBypass = (why: string) => {
+    bypassByFailure = true
     clearLaneEnv()
     lnState = 'bypass'
     setMode('bypass', why)
@@ -533,14 +553,14 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     // Taking the list stamps the attempt and clears the record. With no channel
     // there is nothing to attempt, so the chats must stay pending for a later
     // build that can continue them.
-    if (o.resume === undefined) {
+    if (resume === undefined) {
       if (guard.pending.count() > 0) o.log.info('resume', 'chats are waiting; no supported continuation channel')
       return
     }
     const due = guard.pending.take()
     if (due.length === 0) return
     for (const sessionID of due) {
-      void o.resume(sessionID).then(
+      void resume(sessionID).then(
         (ok) => o.log.info('resume', `${sessionID} ${ok ? 'continued' : 'refused'}`),
         (err: unknown) => o.log.warn('resume', `${sessionID} failed: ${(err as Error).message}`),
       )
@@ -559,6 +579,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if (wallLog !== null && wallLog.fresh() && source !== 'manual' && deferRotation(source)) return
     const held = holdsRotation(source)
     if (held !== null) {
+      // A held rotation ends the deferral chain; a later wall must start fresh.
+      deferSince = 0
       o.log.info('guard', `rotation held: ${held}`)
       if (source !== 'manual') {
         rotation = { ...rotation, source, state: 'holding' }
@@ -620,13 +642,18 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   }
 
   const runProbe = async () => {
-    if (stopped || probing) return
-    probing = true
-    try {
-      await probeOnce()
-    } finally {
-      probing = false
-    }
+    if (stopped) return
+    // Sharing the in-flight promise lets a repair ladder wait for the probe
+    // instead of silently probing nothing.
+    if (probing !== null) return probing
+    probing = (async () => {
+      try {
+        await probeOnce()
+      } finally {
+        probing = null
+      }
+    })()
+    return probing
   }
 
   const probeOnce = async () => {
@@ -683,6 +710,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         if (ok) {
           assertLaneEnv(noProxy)
           lnState = 'running'
+          setMode('lane', 'fix restart_proxy')
         }
         return ok
       }
@@ -825,7 +853,11 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     } finally {
       repairing = false
     }
-    await runProbe()
+    // A probe already in flight may have started before the fixes, so wait for
+    // it, then take one fresh reading that includes their effect.
+    const inFlight = probing
+    if (inFlight !== null) await inFlight
+    if (!stopped) await probeOnce()
     return { done, failed, manual, rounds, elapsed_ms: Date.now() - entered, health: health() }
   }
 
@@ -833,13 +865,15 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const autoRepair = () => {
     if (stopped) return
     if (!settings.auto_repair || repairing || rotating) return
-    if (!proxy && mode === 'lane') {
+    // A manual stop is left alone; a failure may be retried.
+    if (!proxy && (mode === 'lane' || bypassByFailure)) {
       repairing = true
       void bindProxy('auto-repair')
         .then((ok) => {
           if (ok) {
             assertLaneEnv(noProxy)
             lnState = 'running'
+            setMode('lane', 'auto-repair')
           } else {
             enterBypass('auto-repair could not rebind')
           }
@@ -956,6 +990,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     setAutoResume: (on) => {
       settings.auto_resume = on
+      // Turning it back on should not wait for the next rotation.
+      if (on) resumePending()
       persistSettings()
       return { ...reply('auto_resume', true, `auto-resume ${on ? 'on' : 'off'}`), auto_resume: { on } }
     },
@@ -966,7 +1002,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     },
     setAutoRotate: (on, seconds) => {
       settings.auto_rotate = on
-      if (on && seconds) settings.auto_rotate_seconds = seconds
+      if (seconds !== undefined) settings.auto_rotate_seconds = seconds
       scheduleRotateTimer()
       persistSettings()
       return {
@@ -1008,9 +1044,10 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     recomputeHosts()
     o.log.info('lane', `start: ${hostCount} bypass host(s), generation ${generation ?? 'none'}`)
 
-    // Another OpenCode server may already own the ports. Check before binding so
+    // Another OpenCode server may already own the ports. Either port counts:
+    // a half-bound owner still owns the lane's identity. Check before binding so
     // this copy never writes a bind error it is not responsible for.
-    if ((await portTaken(PROXY_PORT)) && (await portTaken(CONTROL_PORT))) {
+    if ((await portTaken(PROXY_PORT)) || (await portTaken(CONTROL_PORT))) {
       passive = true
       lnState = 'bypass'
       o.log.info('lane', 'another Proxy lane owns the ports; standing down')
@@ -1081,5 +1118,18 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if (!passive) writeState(o.dir, { ...snapshot(), state: 'stopped' })
   }
 
-  return { ...controller, start, stop }
+  /** Runs in the process exit hook, where only synchronous writes are safe. */
+  const finalize = () => {
+    if (!passive) writeState(o.dir, { ...snapshot(), state: 'stopped' })
+  }
+
+  return {
+    ...controller,
+    start,
+    stop,
+    setResume: (next) => {
+      resume = next
+    },
+    finalize,
+  }
 }

@@ -120,12 +120,17 @@ export async function dispatch(
   }
 
   let seconds: number | undefined
-  if (action === 'auto_rotate' && on === true) {
+  if (action === 'auto_rotate') {
     const value = body['seconds']
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 60 || value > 86400) {
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 60 || value > 86400) {
+        return badRequest('seconds must be an integer from 60 to 86400')
+      }
+      seconds = value
+    } else if (on === true) {
+      // Enabling without an interval has nothing to schedule.
       return badRequest('seconds must be an integer from 60 to 86400')
     }
-    seconds = value
   }
 
   let fix: FixId | undefined

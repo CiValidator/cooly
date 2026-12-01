@@ -75,6 +75,9 @@ export async function startLane(ctx?: unknown): Promise<void> {
   if (shared.handle !== null) {
     shared.refs += 1
     held = true
+    // A reloaded copy has a live host context; walled chats must continue
+    // through it, not through the client the previous copy captured.
+    shared.handle.setResume(resumeChannel(ctx))
     // The handle keeps its own logger; this copy must not open a second one.
     process.stderr.write('Proxy: lane reused after plugin reload\n')
     return
@@ -141,5 +144,11 @@ if (host[EXIT_SLOT] !== true) {
   host[EXIT_SLOT] = true
   process.on('exit', () => {
     clearLaneEnv()
+    // state.json must not keep claiming a lane after the host is gone.
+    try {
+      sharedLane().handle?.finalize()
+    } catch {
+      // Nothing useful can be done from an exit hook.
+    }
   })
 }

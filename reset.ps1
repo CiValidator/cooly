@@ -226,7 +226,7 @@ if ($runningOpenCode.Count -eq 0) {
 Write-Section 'stop our processes'
 $ours = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { @('proxy', 'cooly') -contains $_.ProcessName.ToLower() })
 if ($ours.Count -eq 0) {
-    Write-Skip 'no Proxy or cooly process is running'
+    Write-Skip 'no Proxy or legacy cooly process is running'
 } else {
     if (Test-OpenCodeRunning) {
         Write-Note 'OpenCode is running; the launcher holds it in a kill-on-close job, so stopping the launcher ends OpenCode too'

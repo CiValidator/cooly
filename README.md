@@ -29,7 +29,8 @@ second document.
 - Node.js 22 or newer with `npm`.
 - OpenCode Desktop 2.x.
 - Cloudflare WARP installed, with `warp-cli.exe` available. The WARP service must
-  already be running; this product never installs, starts or stops it.
+  already be running; this product never installs or stops it. The panel may
+  launch the WARP app when `warp-cli` is missing.
 - PowerShell 5.1. No elevation is needed.
 
 ## Build
@@ -54,7 +55,7 @@ Outputs: `app\proxy.exe`, `plugin\dist\server.js`, `plugin\dist\gui.cjs`.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1
 ```
 
-The installer copies three files, adds one plugin entry to the global
+The installer copies three files (two with `-NoLauncher`), adds one plugin entry to the global
 `opencode.json`, creates a `Proxy` shortcut on the desktop, and carries
 `changes.md`, `logs`, `backup` and `baseline` over from the previous product
 folder when one exists. It never reformats the config: the entry is inserted as
@@ -68,6 +69,7 @@ Installed layout:
 | Path | Contents |
 | --- | --- |
 | `%LOCALAPPDATA%\Proxy\` | `proxy.exe`, `token`, `state.json`, `settings.json`, `journal.json`, `changes.md`, `launcher.pid`, `logs\`, `backup\`, `baseline\` |
+| `%LOCALAPPDATA%\Proxy-history\` | `changes.md` archived by `reset.ps1` |
 | `%USERPROFILE%\.config\opencode\plugin\proxy\` | `server.js`, `gui-experimental.cjs` |
 | `%USERPROFILE%\.config\opencode\opencode.json` | one `plugins` entry naming the folder above |
 
@@ -105,22 +107,24 @@ panel; a hot reload can leave the panel wired to the previous bridge.
   `NO_PROXY`. `strict` removes the provider hosts from that list so the listener
   can refuse them with `503` until WARP reports `connected`. Turning `strict` off
   restores the direct route at once.
-- WARP is disconnected only at a journaled session end or during a journaled
-  rotation. Nothing disconnects it on a timer or as a background repair.
+- WARP is disconnected only at a journaled session end, during a journaled
+  rotation, during a journaled WARP repair, or by the reaper when it finalises a
+  crashed session. Nothing disconnects it on a timer.
 
 ## Control API
 
 All replies are JSON. Status codes: `200` done, `202` accepted and still
 running, `400` bad request with no change, `401` unauthenticated, `404` unknown
-path, `405` wrong method, `409` the same long action is already in flight.
+path, `405` wrong method, `409` a conflicting action is in flight or the lane is
+stopping, `500` internal error.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/health` | GET | Lane state, settings, issues, counters. The only proof the lane is alive. |
-| `/warp` | GET | Cached `warp-cli` status: `connected`, `disconnected`, `not_running`, `unknown`. |
-| `/log` | GET | Last 8 KiB of `lane.log`. |
+| `/health` | GET | Lane state, settings, issues, counters. The only proof the lane is alive. The full field list is `Health` in `plugin/src/shared/contract.ts`. |
+| `/warp` | GET | `{status, readback_at, detail}`: cached `warp-cli` status, when it was read, and why it is not `connected`. |
+| `/log` | GET | `{ "log": "<text>" }`, the last 8 KiB of `lane.log`. |
 | `/control` | POST | One action from the closed set below. |
-| `/repair` | POST | Bounded repair ladder; same work as `repair_everything`. |
+| `/repair` | POST | Bounded repair ladder; same work as `repair_everything`. Returns `{done, failed, manual, rounds, elapsed_ms, health}`. |
 
 `POST /control` body: `{ "action": "..." }`, with arguments as sibling fields.
 
@@ -131,13 +135,13 @@ path, `405` wrong method, `409` the same long action is already in flight.
 | `rotate_now` | none; manual rotation |
 | `repair_everything` | none |
 | `restart_lane` | none; rebinds both ports and drops open streams |
-| `warp_launch` | none; starts the WARP app by one fixed path |
+| `warp_launch` | none; starts the WARP app from the known install locations |
 | `clear_blacklist` | none |
 | `copy_diagnostics` | none; returns a JSON string |
 | `apply_fix` | `fix: string` |
-| `auto_resume` | `on: bool`; always on in the panel |
-| `auto_repair` | `on: bool`; always on in the panel |
-| `auto_rotate` | `on: bool`, `seconds: int` (60 to 86400) |
+| `auto_resume` | `on: bool`; not exposed in the panel, default on |
+| `auto_repair` | `on: bool`; not exposed in the panel, default on |
+| `auto_rotate` | `on: bool`, `seconds: int` (60 to 86400, required when `on` is true) |
 | `strict` | `on: bool` |
 | `verbose_logs` | `on: bool` |
 
@@ -145,12 +149,13 @@ Fix ids: `restart_proxy`, `rebind_port`, `connect_warp`, `repair_warp`,
 `reroll_edge`, `refresh_config`, `restart_lane`, `open_warp_app`.
 
 The default rotation interval is 300 seconds. The panel accepts `5m`, `90s`,
-`1h 30m`, `2:30` and `1.5m`; anything outside 60 seconds to 24 hours is rejected.
+`1h 30m`, `2:30` and `1.5m`; a `seconds` value outside 60 seconds to 24 hours is
+rejected whenever it is present.
 
 ## Files and recovery
 
-- `journal.json` is the recovery record, owned only by the launcher. A corrupt
-  file is quarantined and replaced, never deleted. Only
+- `journal.json` is the recovery record, owned by the launcher and its reaper. A
+  corrupt file is quarantined and replaced, never deleted. Only
   `session_end: true` with `warp_left_connected: false` is clean; every other
   state, including unreadable, means a reset is due.
 - `state.json` is a liveness hint, not proof. It is written atomically and may be

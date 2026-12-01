@@ -132,7 +132,12 @@ function warpLabel(status: string | undefined): string {
 }
 
 async function poll(use: UseProxy): Promise<void> {
-  if (polling) return
+  if (polling) {
+    // A reply arrived while the timer's poll is in flight: repaint so a finished
+    // action clears its working state, and let the running poll refresh data.
+    repaint()
+    return
+  }
   const live = use()
   if (live.status !== 'active' || !live.value) {
     health = {}
@@ -143,12 +148,14 @@ async function poll(use: UseProxy): Promise<void> {
   polling = true
   try {
     const [h, w, l] = await Promise.all([live.value.health(), live.value.warp(), live.value.log()])
-    health = parse<HealthView>(h) ?? {}
+    const next = parse<HealthView>(h)
+    // An error body is valid JSON but not a health reply; keep the last one.
+    if (next !== null && typeof next.state === 'string') health = next
     warp = parse<WarpView>(w) ?? {}
     logText = parse<{ log?: string }>(l)?.log ?? ''
   } catch {
-    health = {}
-    warp = {}
+    // A single failed poll is not "no settings": keep the last known values so
+    // the panel never rewrites a saved interval with a default.
   } finally {
     polling = false
   }
@@ -160,15 +167,28 @@ function refresh(use: UseProxy): void {
 }
 
 async function post(use: UseProxy, body: Record<string, unknown>): Promise<void> {
+  // Two clicks inside one poll window must not both run and collapse into one.
+  if (busy) return
   const live = use()
   if (live.status !== 'active' || !live.value) return
   busy = true
   repaint()
   try {
     const reply = await live.value.control(JSON.stringify(body))
-    const parsed = parse<{ message?: string; detail?: string; error?: string }>(reply)
+    const parsed = parse<{
+      message?: string
+      detail?: string
+      error?: string
+      done?: unknown[]
+      failed?: unknown[]
+    }>(reply)
     message = parsed?.message ?? parsed?.error ?? ''
     if (parsed?.detail !== undefined) message = `${message}: ${parsed.detail}`
+    if (message === '' && parsed?.failed !== undefined) {
+      const done = parsed.done?.length ?? 0
+      const failed = parsed.failed.length
+      message = failed === 0 ? `${done} fix(es) done` : `${done} fixed, ${failed} failed`
+    }
   } catch (err) {
     message = err instanceof Error ? err.message : 'request failed'
   } finally {
@@ -248,7 +268,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     'font: inherit; font-size: 11px; width: 88px; padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.45); background: transparent; color: inherit;'
   explain(
     timedInput,
-    'How often to ask for a fresh address, written like 5m, 90s, 1h 30m or 2:30. Anything from 60 seconds to 24 hours. The lane keeps the value you set.',
+    'How often to ask for a fresh address, written like 5m, 90s, 1h 30m or 2:30. Anything from 60 seconds to 24 hours. Set stores it whether timed rotate is on or off.',
   )
   const timedApply = button(doc, 'Set', () => {
     const seconds = parseDuration(timedInput.value)
@@ -257,7 +277,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
       repaint()
       return
     }
-    void post(use, { action: 'auto_rotate', on: true, seconds })
+    void post(use, { action: 'auto_rotate', on: health.settings?.auto_rotate === true, seconds })
   })
   timed.append(timedInput, timedApply)
   root.append(timed)
@@ -280,7 +300,11 @@ export function mountPanel(use: UseProxy): HTMLElement {
     explain(labelEl, help)
     row.append(sw, labelEl)
     // The whole row toggles: users click the word, not the small pill.
-    row.addEventListener('click', press)
+    row.addEventListener('click', () => {
+      const live = use()
+      if (busy || live.status !== 'active') return
+      press()
+    })
     toggles.append(row)
     switches.push({ on, button: sw })
   }
@@ -446,10 +470,11 @@ export function mountPanel(use: UseProxy): HTMLElement {
     hideTip()
     rows.textContent = ''
     issues.textContent = ''
-    toggles.textContent = ''
     const live = use()
     const off = live.status !== 'active' || busy
     for (const el of actionButtons) el.disabled = off
+    for (const sw of switches) sw.button.disabled = off
+    timedApply.disabled = off
     const add = (key: string, value: string, help: string) => {
       const k = doc.createElement('span')
       k.textContent = key
@@ -516,7 +541,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     add(
       'blacklist',
       String(health.blacklist_size ?? 0),
-      'Addresses that failed the probe and are set aside so they are not reused. Clear list in Actions forgets them.',
+      'Ranges the lane used before and now avoids for the rest of the UTC day. Clear list forgets them.',
     )
     add(
       'chats',
@@ -569,7 +594,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
       issues.append(ok)
     }
 
-    if (doc.activeElement !== timedInput) {
+    if (health.settings !== undefined && doc.activeElement !== timedInput) {
       timedInput.value = formatDuration(settings.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
     }
     for (const sw of switches) {
