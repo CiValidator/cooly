@@ -261,7 +261,11 @@ export function createControl(options: ControlOptions): ControlHandle {
       })
       .finally(() => {
         const route = (req.url ?? '/').split('?')[0] || '/'
-        log.info('control', `${req.method ?? '-'} ${route} ${res.statusCode} ${Date.now() - started}ms`)
+        // A panel polls three routes every few seconds; at info those lines would
+        // fill the log the panel shows and hide the traffic.
+        const line = `${req.method ?? '-'} ${route} ${res.statusCode} ${Date.now() - started}ms`
+        if (req.method === 'GET') log.debug('control', line)
+        else log.info('control', line)
       })
       .catch(() => {
         // Logging must never take the lane down; the handler already answered.

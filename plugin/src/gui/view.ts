@@ -316,14 +316,37 @@ export function mountPanel(use: UseProxy): HTMLElement {
     if (!text) return
     tip.textContent = text
     tip.style.display = 'block'
+    // Wrap inside the panel; a hint that spills outside is unreadable anyway.
+    tip.style.maxWidth = `${Math.max(140, (root.clientWidth || 240) - 12)}px`
     const width = tip.offsetWidth || 0
     const height = tip.offsetHeight || 0
-    const box = boxOf(el as HTMLElement)
-    const panel = root.clientWidth || 0
-    const gap = 8
-    const beside = box.x + box.w + gap + width <= panel - 4
-    tip.style.left = `${beside ? box.x + box.w + gap : Math.max(4, box.x - width - gap)}px`
-    tip.style.top = `${Math.max(4, box.y + (box.h - height) / 2)}px`
+    const panelW = root.clientWidth || 0
+    const panelH = root.clientHeight || 0
+    const margin = 4
+    const gap = 6
+    let left = margin
+    let top = margin
+    if (actions.contains(el)) {
+      // The buttons wrap; anchor under the whole block so the hint never sits on
+      // the next row of buttons.
+      const box = boxOf(actions)
+      left = box.x
+      top = box.y + box.h + gap
+      if (top + height > panelH - margin && box.y - gap - height >= margin) top = box.y - gap - height
+    } else {
+      const box = boxOf(el as HTMLElement)
+      if (box.x + box.w + gap + width <= panelW - margin) {
+        left = box.x + box.w + gap
+        top = box.y + (box.h - height) / 2
+      } else {
+        left = box.x
+        top = box.y + box.h + gap
+        if (top + height > panelH - margin) top = box.y - gap - height
+      }
+    }
+    const maxLeft = Math.max(margin, panelW - width - margin)
+    tip.style.left = `${Math.round(Math.min(Math.max(margin, left), maxLeft))}px`
+    tip.style.top = `${Math.round(Math.max(margin, top))}px`
   }
   const target = (event: Event): Element | null => {
     const node = event.target as Element | null
