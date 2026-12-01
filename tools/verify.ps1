@@ -60,6 +60,26 @@ try {
     Pop-Location
     Report 'launcher build' $code
 
+    Section 'launcher artifact'
+    $app = Join-Path $root 'app'
+    if (-not (Test-Path -LiteralPath $app)) { New-Item -ItemType Directory -Path $app -Force | Out-Null }
+    Push-Location launcher
+    & go build -o (Join-Path $app 'proxy.exe') .\cmd\proxy
+    $code = $LASTEXITCODE
+    Pop-Location
+    Report 'launcher artifact' $code
+
+    Section 'built files'
+    foreach ($rel in @('app\proxy.exe', 'plugin\dist\server.js', 'plugin\dist\gui.cjs')) {
+        $path = Join-Path $root $rel
+        if ((Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) {
+            Write-Host ('   ok    ' + $rel)
+        } else {
+            Write-Host ('   FAIL  missing ' + $rel)
+            $failed.Add('built files')
+        }
+    }
+
     Section 'launcher vet'
     Push-Location launcher
     & go vet ./...

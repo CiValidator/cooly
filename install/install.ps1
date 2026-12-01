@@ -61,6 +61,27 @@ function Write-Warn([string]$text)    { Write-Host ('   warn  ' + $text); $scrip
 # A note is worth printing but needs no action, so it must not force exit 1.
 function Write-Note([string]$text)    { Write-Host ('   note  ' + $text) }
 
+# True when the match sits directly inside the root object, so a nested
+# "plugins" key is never mistaken for the top-level one.
+function Test-TopLevelKey([string]$text, [int]$index) {
+    $depth = 0
+    $inStr = $false
+    $esc = $false
+    for ($i = 0; $i -lt $index; $i++) {
+        $ch = $text[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') { $inStr = $true }
+        elseif ($ch -eq '{' -or $ch -eq '[') { $depth++ }
+        elseif ($ch -eq '}' -or $ch -eq ']') { $depth-- }
+    }
+    return ($depth -eq 1)
+}
+
 function Get-Sha256([string]$path) {
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
@@ -190,23 +211,36 @@ function Register-Plugin([string]$file, [string]$entry) {
         # ConvertTo-Json would reformat all of it.
         $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
         $quoted = '"' + $want + '"'
-        $key = [regex]::Match($raw, '"plugins"\s*:\s*\[')
-        if ($key.Success) {
+        $key = $null
+        foreach ($candidate in [regex]::Matches($raw, '"plugins"\s*:\s*\[')) {
+            if (Test-TopLevelKey $raw $candidate.Index) { $key = $candidate; break }
+        }
+        if ($null -ne $key) {
             $at = $key.Index + $key.Length
             $empty = $raw.Substring($at).TrimStart().StartsWith(']')
             if ($empty) { $insert = $quoted } else { $insert = $quoted + ',' }
             $next = $raw.Substring(0, $at) + $insert + $raw.Substring($at)
         } else {
+            # A top-level key that is not an array cannot be appended to; adding a
+            # second key would be valid JSON but the original value would win.
+            $other = $null
+            foreach ($candidate in [regex]::Matches($raw, '"plugins"\s*:')) {
+                if (Test-TopLevelKey $raw $candidate.Index) { $other = $candidate; break }
+            }
+            if ($null -ne $other) {
+                throw 'the top-level "plugins" value is not an array; fix it by hand'
+            }
             # The key is absent: put it on its own line after the opening brace.
             $brace = [regex]::Match($raw, '^\s*\{')
             if (-not $brace.Success) { throw 'the file does not start with a JSON object' }
             $at = $brace.Index + $brace.Length
-            $eol = $raw.IndexOf("`n", $at)
-            if ($eol -ge 0) {
-                $lineStart = $eol + 1
-                $next = $raw.Substring(0, $lineStart) + '  "plugins": [' + $quoted + '],' + $nl + $raw.Substring($lineStart)
+            $rest = $raw.Substring($at)
+            $empty = $rest.TrimStart().StartsWith('}')
+            $member = '"plugins": [' + $quoted + ']' + $(if ($empty) { '' } else { ',' })
+            if ($raw.IndexOf("`n", $at) -ge 0) {
+                $next = $raw.Substring(0, $at) + $nl + '  ' + $member + $raw.Substring($at)
             } else {
-                $next = $raw.Substring(0, $at) + '"plugins": [' + $quoted + ']' + $raw.Substring($at)
+                $next = $raw.Substring(0, $at) + $member + $raw.Substring($at)
             }
         }
         # Parse the result before replacing the original: a bad insert leaves the
@@ -324,6 +358,16 @@ function Remove-PluginEntry([string]$file, [string]$entry) {
 # leave a second plugin copy that the loader would pick up.
 function Move-LegacyData {
     if (-not (Test-Path -LiteralPath $legacyRoot -PathType Container)) { return }
+    if (-not $DryRun) {
+        $oldRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName.ToLower() -eq 'cooly' })
+        if ($oldRunning.Count -gt 0) {
+            # Removing files and entries under a running product is how an install
+            # loses data; leave everything and ask for a restart.
+            Write-Note ('the old product is still running; close it and run this installer again to clean ' + $legacyRoot)
+            return
+        }
+    }
+    $carryFailed = $false
     $items = @(
         (Join-Path $legacyRoot 'changes.md'),
         (Join-Path $legacyRoot 'backup'),
@@ -355,6 +399,7 @@ function Move-LegacyData {
             Add-Change $id 'end' 'carry over old data' $from $to $to ('remove ' + $to) 'ok'
         } catch {
             Write-Warn ('could not carry over ' + $from + ': ' + $_.Exception.Message)
+            $carryFailed = $true
             Add-Change $id 'end' 'carry over old data' $from $to $to ('remove ' + $to) 'failed'
         }
     }
@@ -385,6 +430,10 @@ function Move-LegacyData {
     }
 
     if ($DryRun) { Write-Plan ('delete the old product folder ' + $legacyRoot); return }
+    if ($carryFailed) {
+        Write-Warn ('the old product folder was kept because data could not be carried over; copy it by hand, then run reset.ps1')
+        return
+    }
     $oldRunning = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName.ToLower() -eq 'cooly' })
     if ($oldRunning.Count -gt 0) {
         Write-Note ('the old product is still running; close it and run this installer again to remove ' + $legacyRoot)

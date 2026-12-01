@@ -55,6 +55,9 @@ Outputs: `app\proxy.exe`, `plugin\dist\server.js`, `plugin\dist\gui.cjs`.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install\install.ps1
 ```
 
+Stop `proxy.exe` first: a running launcher locks its own binary, so a real
+install cannot replace it.
+
 The installer copies three files (two with `-NoLauncher`), adds one plugin entry to the global
 `opencode.json`, creates a `Proxy` shortcut on the desktop, and carries
 `changes.md`, `logs`, `backup` and `baseline` over from the previous product
@@ -177,9 +180,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 ```
 
 It runs the TypeScript typecheck and build, the GUI registration shape check,
-`gofmt`, `go build`, `go vet`, and both installer and reset dry runs. A pass
-prints `ALL CHECKS PASS`. Do not add a check that starts OpenCode, WARP or the
-lane.
+`gofmt`, `go build`, `go vet`, builds `app\proxy.exe`, asserts the three build
+outputs exist, and runs both installer and reset dry runs. A pass prints
+`ALL CHECKS PASS`. Do not add a check that starts OpenCode, WARP or the lane.
 
 ## Reset
 
@@ -188,7 +191,9 @@ launcher and reaper, removes the installed plugin folders and plugin entries,
 stops a recorded leaked OpenCode daemon only when PID, image and start time still
 match, disconnects WARP only when the last session did not end cleanly, repairs
 legacy `service.json` proxy keys after a backup, preserves the change logs, and
-deletes the product folders.
+deletes the product folders. If the logs cannot be preserved, or a plugin entry
+cannot be removed, it keeps the affected files and exits 1 instead of deleting
+them.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\reset.ps1 -DryRun

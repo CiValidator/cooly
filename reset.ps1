@@ -263,16 +263,17 @@ $pluginEntries = @(
     ((Join-Path $config 'plugins\cooly').Replace('\', '/').TrimEnd('/'))
 )
 Compare-Baseline 'opencode.json' $configFile
+$script:entryRemovalFailed = $false
 if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     Write-Skip 'opencode.json absent; no plugin entry to remove'
 } else {
     $configRaw = $null
     try { $configRaw = [IO.File]::ReadAllText($configFile) }
-    catch { Write-Warn ('could not read ' + $configFile + ': ' + $_.Exception.Message) }
+    catch { Write-Warn ('could not read ' + $configFile + ': ' + $_.Exception.Message); $script:entryRemovalFailed = $true }
     $configDoc = $null
     if ($configRaw) {
         try { $configDoc = $configRaw | ConvertFrom-Json -ErrorAction Stop }
-        catch { Write-Warn ($configFile + ' is not plain JSON; remove its plugin entry by hand') }
+        catch { Write-Warn ($configFile + ' is not plain JSON; remove its plugin entry by hand'); $script:entryRemovalFailed = $true }
     }
     if ($null -ne $configDoc) {
         $kept = @()
@@ -316,13 +317,26 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
                     $inner = $configRaw.Substring($start, $i - $start)
                     $newInner = $inner
                     foreach ($entry in $pluginEntries) {
-                        $pattern = '"' + [regex]::Escape($entry) + '"'
+                        # The same path may be stored with backslashes, another case
+                        # or a trailing separator; all forms are the same entry.
+                        $loose = [regex]::Escape($entry).Replace('/', '[\\/]')
+                        $pattern = '"' + $loose + '/?"'
                         $newInner = [regex]::Replace($newInner, '\s*,\s*' + $pattern, '')
                         $newInner = [regex]::Replace($newInner, $pattern + '\s*,\s*', '')
                         $newInner = [regex]::Replace($newInner, $pattern, '')
                     }
                     $next = $configRaw.Substring(0, $start) + $newInner + $configRaw.Substring($i)
-                    $null = $next | ConvertFrom-Json -ErrorAction Stop
+                    $after = $next | ConvertFrom-Json -ErrorAction Stop
+                    # Text replacement must be proven, not assumed: a surviving
+                    # entry plus a deleted plugin folder is a dangling config.
+                    foreach ($item in @($after.plugins)) {
+                        $target = $null
+                        if ($item -is [string]) { $target = $item }
+                        elseif ($null -ne $item.package) { $target = [string]$item.package }
+                        if ($null -ne $target -and (@($pluginEntries | Where-Object { $target.Replace('\', '/').TrimEnd('/') -ieq $_ }).Count -gt 0)) {
+                            throw 'the plugin entry is still present after the edit'
+                        }
+                    }
                     [IO.File]::WriteAllText($tmp, $next, (New-Object System.Text.UTF8Encoding($false)))
                     $swap = $configFile + '.proxy.bak'
                     [IO.File]::Replace($tmp, $configFile, $swap)
@@ -331,6 +345,7 @@ if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
                 } catch {
                     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
                     Write-Warn ('could not remove the plugin entry: ' + $_.Exception.Message)
+                    $script:entryRemovalFailed = $true
                 }
             }
         }
@@ -345,6 +360,10 @@ $pluginDirs = @(
     (Join-Path $config 'plugins\cooly')
 )
 $pluginFound = $false
+if ($script:entryRemovalFailed) {
+    # Removing the folder while the config still names it leaves a broken entry.
+    Write-Warn 'installed plugin folders kept because the opencode.json entry could not be removed'
+} else {
 foreach ($pluginDir in $pluginDirs) {
     if (-not (Test-Path $pluginDir)) { continue }
     $pluginFound = $true
@@ -358,6 +377,7 @@ foreach ($pluginDir in $pluginDirs) {
     }
 }
 if (-not $pluginFound) { Write-Skip 'installed plugin already absent' }
+}
 
 $legacyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'OpencodeUnlimited*' })
 if ($legacyProcs.Count -gt 0) {
@@ -583,6 +603,7 @@ if (-not $shortcutFound) { Write-Skip 'no product shortcut found' }
 
 Write-Section 'change log'
 $script:preserved = $null
+$script:preserveFailed = $false
 # Rotated archives are part of the record too; the live file alone would lose
 # everything older than the last megabyte.
 $changesFiles = @(Get-ChildItem -LiteralPath $root -Filter 'changes*.md' -File -ErrorAction SilentlyContinue)
@@ -621,6 +642,7 @@ if ($changesFiles.Count -gt 0) {
             if (-not $script:preserved) { $script:preserved = $history }
         } catch {
             Write-Warn ('could not preserve the change logs: ' + $_.Exception.Message)
+            $script:preserveFailed = $true
         } finally {
             if ($held) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
         }
@@ -632,7 +654,10 @@ if ($DryRun -and $changesFiles.Count -gt 0) { $script:preserved = 'planned' }
 
 Write-Section 'files'
 if (Test-Path $root) {
-    if ($KeepLogs) {
+    if ($script:preserveFailed) {
+        # Deleting now would destroy the only remaining copy of the audit trail.
+        Write-Warn ('kept ' + $root + ' because the change logs could not be preserved')
+    } elseif ($KeepLogs) {
         Invoke-Step ('remove product folder except logs and records: ' + $root) {
             try {
                 Get-ChildItem $root -Force | Where-Object {
@@ -836,7 +861,13 @@ if ($script:preserved) {
                 revert   = $pathRevert
                 result   = $(if ($script:problems.Count -eq 0) { 'ok' } else { 'unknown' })
             } | ConvertTo-Json -Compress
-            $target = if (Test-Path -LiteralPath $script:preserved -PathType Leaf) { $script:preserved } else { Join-Path $history ('changes-' + $now.ToString('yyyyMMddTHHmmssZ') + '.md') }
+            $target = if (Test-Path -LiteralPath (Join-Path $root 'changes.md') -PathType Leaf) {
+                Join-Path $root 'changes.md'
+            } elseif (Test-Path -LiteralPath $script:preserved -PathType Leaf) {
+                $script:preserved
+            } else {
+                Join-Path $history ('changes-' + $now.ToString('yyyyMMddTHHmmssZ') + '.md')
+            }
             [IO.File]::AppendAllText($target, $entry + "`n", (New-Object System.Text.UTF8Encoding($false)))
             Write-Ok ('reset entry appended to ' + $target)
         } catch {
