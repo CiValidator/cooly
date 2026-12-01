@@ -164,7 +164,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
   const root = doc.createElement('div')
   root.setAttribute('data-component', 'cooly-panel')
   root.style.cssText =
-    'display: flex; flex-direction: column; gap: 6px; padding: 12px; font-size: 12px; line-height: 1.45;'
+    'display: flex; flex-direction: column; gap: 6px; padding: 12px; font-size: 12px; line-height: 1.45; position: relative;'
 
   const title = doc.createElement('div')
   title.style.cssText = 'display: flex; align-items: center; gap: 8px;'
@@ -245,25 +245,38 @@ export function mountPanel(use: UseCooly): HTMLElement {
   const tip = doc.createElement('div')
   tip.setAttribute('data-component', 'cooly-tip')
   tip.style.cssText =
-    'position: fixed; z-index: 9999; display: none; max-width: 280px; padding: 6px 9px; border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: normal; background: rgba(24,24,27,0.97); color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 6px 20px rgba(0,0,0,0.4); pointer-events: none;'
+    'position: absolute; z-index: 9999; display: none; max-width: min(260px, 70%); padding: 6px 9px; border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: normal; background: rgba(24,24,27,0.97); color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 6px 20px rgba(0,0,0,0.4); pointer-events: none;'
   root.append(tip)
 
   const hideTip = (): void => {
     tip.style.display = 'none'
+  }
+  /** Position inside the panel's own box. The host window can be translated or
+   * scaled, which makes viewport coordinates land nowhere near the text. */
+  const boxOf = (el: HTMLElement): { x: number; y: number; w: number; h: number } => {
+    let x = 0
+    let y = 0
+    let node: HTMLElement | null = el
+    while (node && node !== root) {
+      x += node.offsetLeft || 0
+      y += node.offsetTop || 0
+      node = (node.offsetParent as HTMLElement | null) ?? null
+    }
+    return { x, y, w: el.offsetWidth || 0, h: el.offsetHeight || 0 }
   }
   const showTip = (el: Element): void => {
     const text = el.getAttribute('data-hint')
     if (!text) return
     tip.textContent = text
     tip.style.display = 'block'
-    const rect = el.getBoundingClientRect()
-    const width = tip.offsetWidth
-    const height = tip.offsetHeight
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-    const below = rect.bottom + 6
-    const top = below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 6) : below
-    tip.style.left = `${left}px`
-    tip.style.top = `${top}px`
+    const width = tip.offsetWidth || 0
+    const height = tip.offsetHeight || 0
+    const box = boxOf(el as HTMLElement)
+    const panel = root.clientWidth || 0
+    const gap = 8
+    const beside = box.x + box.w + gap + width <= panel - 4
+    tip.style.left = `${beside ? box.x + box.w + gap : Math.max(4, box.x - width - gap)}px`
+    tip.style.top = `${Math.max(4, box.y + (box.h - height) / 2)}px`
   }
   const target = (event: Event): Element | null => {
     const node = event.target as Element | null
