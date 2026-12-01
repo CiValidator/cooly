@@ -54,7 +54,8 @@ interface WarpView {
 }
 
 const REFRESH_MS = 3000
-const LOG_LINES = 12
+const LOG_LINES = 10
+const DEFAULT_ROTATE_SECONDS = 300
 
 let health: HealthView = {}
 let warp: WarpView = {}
@@ -134,30 +135,26 @@ function button(doc: Document, label: string, onClick: () => void): HTMLButtonEl
   el.type = 'button'
   el.textContent = label
   el.style.cssText =
-    'font: inherit; padding: 2px 8px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer;'
+    'font: inherit; font-size: 11px; padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(128,128,128,0.5); background: transparent; color: inherit; cursor: pointer;'
   el.addEventListener('click', onClick)
   return el
 }
 
-function section(doc: Document, label: string, help?: string): HTMLElement {
+function section(doc: Document, label: string): HTMLElement {
   const el = doc.createElement('div')
+  el.textContent = label
   el.style.cssText =
-    'display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.55;'
-  const text = doc.createElement('span')
-  text.textContent = label
-  el.append(text)
-  if (help) el.append(hint(doc, help))
+    'margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(128,128,128,0.25); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.5;'
   return el
 }
 
-/** A small circled question mark; the explanation is the tooltip. */
-function hint(doc: Document, text: string): HTMLElement {
-  const el = doc.createElement('span')
-  el.textContent = '?'
-  el.title = text
-  el.setAttribute('aria-label', text)
-  el.style.cssText =
-    'display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border-radius: 50%; border: 1px solid currentColor; font-size: 9px; line-height: 1; opacity: 0.6; cursor: help; flex: none;'
+/**
+ * Mark an element so hovering its text opens the explanation. The panel draws
+ * its own tooltip: the host window does not render the native `title` bubble.
+ */
+function explain<T extends HTMLElement>(el: T, text: string): T {
+  el.setAttribute('data-hint', text)
+  el.style.cursor = 'help'
   return el
 }
 
@@ -166,47 +163,46 @@ export function mountPanel(use: UseCooly): HTMLElement {
   const doc = document
   const root = doc.createElement('div')
   root.setAttribute('data-component', 'cooly-panel')
-  root.style.cssText = 'display: flex; flex-direction: column; gap: 4px; padding: 10px; font-size: 12px;'
+  root.style.cssText =
+    'display: flex; flex-direction: column; gap: 6px; padding: 12px; font-size: 12px; line-height: 1.45;'
 
   const title = doc.createElement('div')
-  title.style.cssText = 'display: flex; align-items: center; gap: 6px; font-weight: 600; letter-spacing: 0.02em;'
-  const titleText = doc.createElement('span')
-  titleText.textContent = 'cooly'
-  title.append(
-    titleText,
-    hint(
-      doc,
-      'cooly puts the model traffic of this OpenCode on a Cloudflare WARP address and can ask WARP for a fresh one whenever replies start to stall. Everything below is the live state of that lane on this computer.',
-    ),
-  )
+  title.style.cssText = 'display: flex; align-items: center; gap: 8px;'
+  const name = doc.createElement('span')
+  name.textContent = 'cooly'
+  name.style.cssText = 'font-size: 13px; font-weight: 600; letter-spacing: 0.02em;'
+  const badge = doc.createElement('span')
+  badge.style.cssText =
+    'font-size: 9px; text-transform: uppercase; letter-spacing: 0.08em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor;'
+  title.append(name, badge)
   root.append(title)
 
   const rows = doc.createElement('div')
-  rows.style.cssText = 'display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px;'
+  rows.style.cssText = 'display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin-top: 4px;'
   root.append(rows)
 
-  root.append(
-    section(doc, 'Issues', 'Problems the lane noticed by itself. A fix button appears only when there is one safe click for it.'),
-  )
+  root.append(section(doc, 'Issues'))
   const issues = doc.createElement('div')
-  issues.style.cssText = 'display: flex; flex-direction: column; gap: 3px;'
+  issues.style.cssText = 'display: flex; flex-direction: column; gap: 4px;'
   root.append(issues)
 
-  root.append(
-    section(doc, 'Switches', 'Settings for the lane. Each is saved to disk and still applies after OpenCode restarts.'),
-  )
+  root.append(section(doc, 'Switches'))
   const toggles = doc.createElement('div')
-  toggles.style.cssText = 'display: flex; flex-direction: column; gap: 2px;'
+  toggles.style.cssText = 'display: flex; flex-direction: column; gap: 4px;'
   root.append(toggles)
 
-  root.append(section(doc, 'Timed rotate', 'Ask WARP for a fresh address every so often, even while you are idle.'))
+  root.append(section(doc, 'Timed rotate'))
   const timed = doc.createElement('div')
-  timed.style.cssText = 'display: flex; gap: 4px; align-items: center;'
+  timed.style.cssText = 'display: flex; gap: 6px; align-items: center;'
   const timedInput = doc.createElement('input')
   timedInput.type = 'text'
-  timedInput.placeholder = '2m 3s'
+  timedInput.placeholder = '5m'
   timedInput.style.cssText =
-    'font: inherit; width: 90px; padding: 2px 6px; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit;'
+    'font: inherit; font-size: 11px; width: 88px; padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.45); background: transparent; color: inherit;'
+  explain(
+    timedInput,
+    'How often to ask for a fresh address, written like 5m, 90s, 1h 30m or 2:30. Anything from 60 seconds to 24 hours. The lane keeps the value you set.',
+  )
   const timedApply = button(doc, 'Set', () => {
     const seconds = parseDuration(timedInput.value)
     if (!isValidSeconds(seconds)) {
@@ -216,32 +212,24 @@ export function mountPanel(use: UseCooly): HTMLElement {
     }
     void post(use, { action: 'auto_rotate', on: true, seconds })
   })
-  timed.append(
-    timedInput,
-    timedApply,
-    hint(doc, 'How often to rotate, written like 45m, 3h or 2m 30s. Allowed range is 60 seconds to 24 hours.'),
-  )
+  timed.append(timedInput, timedApply)
   root.append(timed)
 
-  root.append(
-    section(doc, 'Actions', 'Things you can do right now. Rotate and Repair cut open replies for a moment; the rest are safe to click any time.'),
-  )
+  root.append(section(doc, 'Actions'))
   const actions = doc.createElement('div')
-  actions.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px;'
+  actions.style.cssText = 'display: flex; flex-wrap: wrap; gap: 6px;'
   root.append(actions)
 
   const messageLine = doc.createElement('div')
-  messageLine.style.cssText = 'min-height: 14px; opacity: 0.8;'
+  messageLine.style.cssText = 'min-height: 16px; font-size: 11px; opacity: 0.75;'
   root.append(messageLine)
 
-  root.append(
-    section(doc, 'Log', 'The newest lines the lane wrote. Older lines are kept in a file and rotated hourly.'),
-  )
+  root.append(section(doc, 'Log'))
   const logView = doc.createElement('textarea')
   logView.readOnly = true
   logView.rows = LOG_LINES
   logView.style.cssText =
-    'width: 100%; font: 11px ui-monospace, monospace; resize: vertical; background: transparent; color: inherit;'
+    'width: 100%; box-sizing: border-box; min-height: 110px; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.25); font: 11px ui-monospace, monospace; resize: vertical; background: transparent; color: inherit;'
   root.append(logView)
 
   const diagnostics = doc.createElement('textarea')
@@ -249,10 +237,74 @@ export function mountPanel(use: UseCooly): HTMLElement {
   diagnostics.rows = 4
   diagnostics.placeholder = 'diagnostics'
   diagnostics.style.cssText =
-    'width: 100%; font: 11px ui-monospace, monospace; resize: vertical; margin-top: 4px; display: none;'
+    'width: 100%; box-sizing: border-box; font: 11px ui-monospace, monospace; resize: vertical; margin-top: 4px; display: none; background: transparent; color: inherit;'
   root.append(diagnostics)
 
+  // One tooltip for the whole panel; rows are rebuilt every few seconds, so the
+  // listeners live on the root and read the hint off whatever is under the mouse.
+  const tip = doc.createElement('div')
+  tip.setAttribute('data-component', 'cooly-tip')
+  tip.style.cssText =
+    'position: fixed; z-index: 9999; display: none; max-width: 280px; padding: 6px 9px; border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: normal; background: rgba(24,24,27,0.97); color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 6px 20px rgba(0,0,0,0.4); pointer-events: none;'
+  root.append(tip)
+
+  const hideTip = (): void => {
+    tip.style.display = 'none'
+  }
+  const showTip = (el: Element): void => {
+    const text = el.getAttribute('data-hint')
+    if (!text) return
+    tip.textContent = text
+    tip.style.display = 'block'
+    const rect = el.getBoundingClientRect()
+    const width = tip.offsetWidth
+    const height = tip.offsetHeight
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const below = rect.bottom + 6
+    const top = below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 6) : below
+    tip.style.left = `${left}px`
+    tip.style.top = `${top}px`
+  }
+  const target = (event: Event): Element | null => {
+    const node = event.target as Element | null
+    return node?.closest?.('[data-hint]') ?? null
+  }
+  root.addEventListener('mouseover', (event) => {
+    const el = target(event)
+    if (el) showTip(el)
+    else hideTip()
+  })
+  root.addEventListener('mouseout', (event) => {
+    if (!target(event)) hideTip()
+  })
+  root.addEventListener('focusin', (event) => {
+    const el = target(event)
+    if (el) showTip(el)
+  })
+  root.addEventListener('focusout', hideTip)
+
+  const paintBadge = (label: string, tone: 'ok' | 'warn' | 'bad' | 'off'): void => {
+    badge.textContent = label
+    const palette = {
+      ok: ['rgba(46,160,67,0.18)', '#3fb950'],
+      warn: ['rgba(210,153,34,0.18)', '#d29922'],
+      bad: ['rgba(248,81,73,0.18)', '#f85149'],
+      off: ['rgba(128,128,128,0.15)', ''],
+    } as const
+    const [background, color] = palette[tone]
+    badge.style.background = background
+    badge.style.color = color
+  }
+
+  const actionButtons: HTMLButtonElement[] = []
+  const action = (label: string, help: string, onClick: () => void): HTMLButtonElement => {
+    const el = explain(button(doc, label, onClick), help)
+    actionButtons.push(el)
+    return el
+  }
+
   const paint = () => {
+    hideTip()
     rows.textContent = ''
     issues.textContent = ''
     toggles.textContent = ''
@@ -262,30 +314,39 @@ export function mountPanel(use: UseCooly): HTMLElement {
     const add = (key: string, value: string, help: string) => {
       const k = doc.createElement('span')
       k.textContent = key
-      k.style.opacity = '0.65'
+      k.style.cssText = 'opacity: 0.55; white-space: nowrap;'
+      explain(k, help)
       const v = doc.createElement('span')
       v.textContent = value
-      rows.append(k, v, hint(doc, help))
+      v.style.cssText = 'font-variant-numeric: tabular-nums; word-break: break-word;'
+      explain(v, help)
+      rows.append(k, v)
     }
     if (live.status !== 'active') {
+      paintBadge('off', 'off')
       add(
         'lane',
-        'off: launch OpenCode through cooly',
-        'The lane is not answering, which normally means OpenCode was started directly instead of through cooly.exe. Quit OpenCode and start it with cooly.exe.',
+        'launch OpenCode through cooly',
+        'The lane is not answering, which normally means OpenCode was started directly instead of through cooly.exe.',
       )
       messageLine.textContent = message
       return
     }
     const settings = health.settings ?? {}
+    const state = health.state ?? 'unknown'
+    const failing = (health.failures ?? 0) >= 3
+    const direct = state === 'bypass' || health.mode === 'bypass'
+    paintBadge(failing ? 'failing' : direct ? 'direct' : state, failing ? 'bad' : direct ? 'warn' : 'ok')
+
     add(
       'state',
-      health.state ?? 'unknown',
+      state,
       'What the lane is doing right now. running means model requests go through the local proxy. bypass means they go straight out instead, because the lane stopped or was told to stop.',
     )
     add(
       'mode',
       health.mode ?? 'unknown',
-      'lane sends model traffic through the tunnel. bypass does not. This is the intent, while state is what is actually happening.',
+      'lane sends model traffic through the tunnel. bypass does not. Mode is the intent; state is what is actually happening.',
     )
     add(
       'warp',
@@ -295,12 +356,12 @@ export function mountPanel(use: UseCooly): HTMLElement {
     add(
       'listen',
       `${health.listen?.proxy || '-'} · ${health.listen?.control || '-'}`,
-      'Two addresses that exist only on this computer. The first carries model traffic; the second is how this panel will talk to the lane. If both are empty, the lane is not listening.',
+      'Two addresses that exist only on this computer. The first carries model traffic; the second is how this panel talks to the lane. Empty means the lane is not listening.',
     )
     add(
       'probe',
       health.failures ? `${health.failures} failing` : 'ok',
-      'A small request the lane sends through itself every 20 seconds to prove the proxy really works. "ok" means the last checks got an answer.',
+      'A small request the lane sends through itself every 20 seconds to prove the proxy really works. ok means the last checks got an answer.',
     )
     add(
       'rotation',
@@ -315,7 +376,7 @@ export function mountPanel(use: UseCooly): HTMLElement {
     add(
       'blacklist',
       String(health.blacklist_size ?? 0),
-      'Addresses that failed the probe and are set aside so they are not reused. "Clear list" in Actions forgets them.',
+      'Addresses that failed the probe and are set aside so they are not reused. Clear list in Actions forgets them.',
     )
     add(
       'chats',
@@ -337,12 +398,12 @@ export function mountPanel(use: UseCooly): HTMLElement {
     add(
       'generation',
       health.generation ?? 'none',
-      'The id of the launcher session that started this lane. It matches journal.json. none means the lane was started without the launcher.',
+      'The id of the launcher session that started this lane. none means the lane was started without the launcher.',
     )
 
     for (const issue of health.issues ?? []) {
       const row = doc.createElement('div')
-      row.style.cssText = 'display: flex; gap: 6px; align-items: baseline;'
+      row.style.cssText = 'display: flex; gap: 8px; align-items: baseline;'
       const text = doc.createElement('span')
       text.textContent = issue.title ?? issue.id ?? 'issue'
       text.style.opacity = issue.level === 'info' ? '0.7' : '0.95'
@@ -350,10 +411,13 @@ export function mountPanel(use: UseCooly): HTMLElement {
       if (issue.fix) {
         const fix = issue.fix
         row.append(
-          button(doc, issue.fix_label ?? fix, () => {
-            if (fix === 'restart_lane' && !window.confirm('Restart the lane? Live responses will drop.')) return
-            void post(use, { action: 'apply_fix', fix })
-          }),
+          explain(
+            button(doc, issue.fix_label ?? fix, () => {
+              if (fix === 'restart_lane' && !window.confirm('Restart the lane? Live responses will drop.')) return
+              void post(use, { action: 'apply_fix', fix })
+            }),
+            'Apply the fix the lane suggests for this issue. Nothing else is changed.',
+          ),
         )
       }
       issues.append(row)
@@ -367,12 +431,15 @@ export function mountPanel(use: UseCooly): HTMLElement {
 
     const switchRow = (label: string, help: string, on: boolean, send: () => void) => {
       const row = doc.createElement('div')
-      row.style.cssText = 'display: flex; gap: 6px; align-items: center;'
+      row.style.cssText = 'display: flex; gap: 8px; align-items: center;'
       const sw = button(doc, on ? 'on' : 'off', send)
-      sw.style.opacity = on ? '1' : '0.6'
-      const name = doc.createElement('span')
-      name.textContent = label
-      row.append(sw, name, hint(doc, help))
+      sw.style.minWidth = '46px'
+      sw.style.opacity = on ? '1' : '0.55'
+      const labelEl = doc.createElement('span')
+      labelEl.textContent = label
+      labelEl.style.flex = '1'
+      explain(labelEl, help)
+      row.append(sw, labelEl)
       toggles.append(row)
     }
     switchRow(
@@ -409,34 +476,28 @@ export function mountPanel(use: UseCooly): HTMLElement {
           return
         }
         const typed = parseDuration(timedInput.value)
-        const seconds = isValidSeconds(typed) ? typed : (settings.auto_rotate_seconds ?? 3600)
+        const seconds = isValidSeconds(typed) ? typed : (settings.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
         void post(use, { action: 'auto_rotate', on: true, seconds })
       },
     )
     if (doc.activeElement !== timedInput) {
-      timedInput.value = formatDuration(settings.auto_rotate_seconds ?? 3600)
+      timedInput.value = formatDuration(settings.auto_rotate_seconds ?? DEFAULT_ROTATE_SECONDS)
     }
 
     logView.value = logText.split('\n').slice(-LOG_LINES).join('\n')
     messageLine.textContent = busy ? 'working…' : message
   }
 
-  const actionButtons: HTMLButtonElement[] = []
-  const action = (label: string, help: string, onClick: () => void): HTMLElement => {
-    const el = button(doc, label, onClick)
-    actionButtons.push(el)
-    const wrap = doc.createElement('span')
-    wrap.style.cssText = 'display: inline-flex; align-items: center; gap: 3px;'
-    wrap.append(el, hint(doc, help))
-    return wrap
-  }
-
   actions.append(
-    action('Rotate', 'Ask WARP for a new address now. Open replies are cut and picked up again by auto-resume.', () =>
-      void post(use, { action: 'rotate_now' }),
+    action(
+      'Rotate',
+      'Ask WARP for a new address now. Open replies are cut and picked up again by auto-resume.',
+      () => void post(use, { action: 'rotate_now' }),
     ),
-    action('Repair', 'Check the local listener and WARP, and start whatever is missing again. It does not rotate the address.', () =>
-      void post(use, { action: 'repair_everything' }),
+    action(
+      'Repair',
+      'Check the local listener and WARP, and start whatever is missing again. It does not rotate the address.',
+      () => void post(use, { action: 'repair_everything' }),
     ),
     action('Direct', 'Stop using the proxy and let traffic go straight out. The lane stays loaded and can be resumed.', () =>
       void post(use, { action: 'stop_lane' }),
@@ -447,25 +508,29 @@ export function mountPanel(use: UseCooly): HTMLElement {
     action('Clear list', 'Forget the addresses that were marked bad, so they may be tried again.', () =>
       void post(use, { action: 'clear_blacklist' }),
     ),
-    action('Diagnostics', 'Copy a full report of the lane, the machine and its settings, ready to paste into a bug report.', () => {
-      const live = use()
-      if (live.status !== 'active' || !live.value) return
-      void live.value
-        .control(JSON.stringify({ action: 'copy_diagnostics' }))
-        .then((reply) => {
-          const parsed = parse<{ diagnostics?: string }>(reply)
-          diagnostics.style.display = 'block'
-          diagnostics.value = parsed?.diagnostics ?? reply
-          diagnostics.select()
-          // The protocol says the panel copies; the textarea is the fallback.
-          void navigator.clipboard?.writeText(diagnostics.value).catch(() => {})
-        })
-        .catch((err: unknown) => {
-          message = err instanceof Error ? err.message : 'diagnostics failed'
-          for (const paint of mounted.keys()) paint()
-        })
-    }),
-    action('Copy log', 'Copy every line shown in the log below, not only the visible few.', () => {
+    action(
+      'Diagnostics',
+      'Copy a full report of the lane, the machine and its settings, ready to paste into a bug report.',
+      () => {
+        const live = use()
+        if (live.status !== 'active' || !live.value) return
+        void live.value
+          .control(JSON.stringify({ action: 'copy_diagnostics' }))
+          .then((reply) => {
+            const parsed = parse<{ diagnostics?: string }>(reply)
+            diagnostics.style.display = 'block'
+            diagnostics.value = parsed?.diagnostics ?? reply
+            diagnostics.select()
+            // The protocol says the panel copies; the textarea is the fallback.
+            void navigator.clipboard?.writeText(diagnostics.value).catch(() => {})
+          })
+          .catch((err: unknown) => {
+            message = err instanceof Error ? err.message : 'diagnostics failed'
+            for (const paint of mounted.keys()) paint()
+          })
+      },
+    ),
+    action('Copy log', 'Copy every line the lane keeps, not only the visible few.', () => {
       if (logText === '') return
       void navigator.clipboard?.writeText(logText)
       message = 'log copied'
@@ -531,7 +596,7 @@ export function headerView(use: UseCooly, open?: OpenPanel): HTMLElement {
       ? 'cooly direct'
       : failing
         ? `cooly failing${tunnels > 0 ? ` · ${tunnels} live` : ''}`
-        : `cooly ${rotations} · ${tunnels} live`
+        : `cooly lane · ${rotations}`
     root.title = `WARP ${warp.status ?? 'unknown'} · ${health.listen?.proxy || '-'} · click to open`
   }
 
@@ -563,7 +628,7 @@ export function pillView(
       label: 'cooly off',
       tone: 'warning',
       title: 'Launch OpenCode through cooly',
-      rows: open ? [{ id: 'open', label: 'Open cooly', detail: 'panel', run: open }] : undefined,
+      rows: open ? [{ id: 'open', label: 'Open cooly', detail: 'status & actions', run: open }] : undefined,
     }
   }
   const state = health.state ?? 'unknown'

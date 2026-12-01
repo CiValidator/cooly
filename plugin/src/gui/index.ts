@@ -1,5 +1,5 @@
 // NEVER RUN OR TEST UNLESS EXPLICITLY SAID
-import { Command, ComposerPill, MenuItem, Panel, Plugin, Slot } from '@opencode/plugin/gui'
+import { Command, MenuItem, Panel, Plugin, Slot } from '@opencode/plugin/gui'
 import { Cooly } from './ipc'
 import { main } from './main'
 import {
@@ -7,7 +7,6 @@ import {
   headerView,
   laneMode,
   mountPanel,
-  pillView,
   type CoolyClient,
   type Live,
 } from './view'
@@ -61,11 +60,6 @@ function setup(ctx: unknown): void {
       opened: !!session && c.layout?.state?.(panelKey(c), session) !== 'closed',
       run: open,
     }
-  })
-
-  c.add(ComposerPill, {
-    id: PANEL_ID,
-    show: () => pillView(use, open),
   })
 
   // A cached timeline stays mounted while hidden; the label is cheap either way.

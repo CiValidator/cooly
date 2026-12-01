@@ -41,7 +41,7 @@ if (typeof def.setup !== 'function') {
 def.setup(ctx)
 const ids = registrations.map((r) => `${r.reg}:${r.item.id || r.item.at || '?'}`)
 console.log(JSON.stringify({ hasMain: typeof def.main === 'function', regs: ids }))
-const want = ['Panel:cooly', 'MenuItem:cooly', 'ComposerPill:cooly', 'Slot:session.header', 'Command:open', 'Command:repair', 'Command:rotate', 'Command:direct']
+const want = ['Panel:cooly', 'MenuItem:cooly', 'Slot:session.header', 'Command:open', 'Command:repair', 'Command:rotate', 'Command:direct']
 for (const id of want) {
   if (!ids.includes(id)) {
     console.error(`FAIL: missing ${id}`)

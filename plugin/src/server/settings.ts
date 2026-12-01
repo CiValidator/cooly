@@ -10,7 +10,7 @@ const DEFAULTS: Settings = {
   auto_resume: true,
   auto_repair: true,
   auto_rotate: false,
-  auto_rotate_seconds: 3600,
+  auto_rotate_seconds: 300,
   strict: false,
   verbose_logs: false,
 }

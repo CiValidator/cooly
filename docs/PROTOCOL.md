@@ -221,7 +221,7 @@ Reply `200`:
     "auto_resume": true,
     "auto_repair": true,
     "auto_rotate": false,
-    "auto_rotate_seconds": 3600,
+    "auto_rotate_seconds": 300,
     "strict": false,
     "verbose_logs": false
   },
@@ -374,7 +374,7 @@ Replies for the toggle actions add the effective value:
 
 ```json
 { "action": "auto_rotate", "accepted": true, "state": "running",
-  "message": "auto-rotate on", "auto_rotate": { "on": true, "seconds": 3600 } }
+  "message": "auto-rotate on", "auto_rotate": { "on": true, "seconds": 300 } }
 ```
 
 `rotate_now` adds `rotation`, shaped as in `/health`. `stop_lane` and
@@ -508,8 +508,10 @@ alive. Only `/health` is proof.
 persist plus the interval: `auto_resume`, `auto_repair`, `auto_rotate`,
 `auto_rotate_seconds`, `strict`, `verbose_logs`. It is written atomically in the
 same way and is read at activation with the documented defaults on any error.
-The effective values also appear in `/health.settings`, which is what the panel
-reads; the file is the durable copy, not a second source of truth.
+The default interval is 300 seconds; the panel shows and accepts it as `5m`,
+`90s`, `1h 30m` or `2:30`. The effective values also appear in
+`/health.settings`, which is what the panel reads; the file is the durable copy,
+not a second source of truth.
 
 ## 10. `journal.json`
 

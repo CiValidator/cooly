@@ -162,6 +162,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let stopped = false
   /** A second OpenCode server whose ports another lane already owns. */
   let passive = false
+  /** Consecutive control binds that failed; three ends the retries. */
+  let controlAttempts = 0
   let noProxy = '127.0.0.1,localhost,::1,41987,41988'
   let bypass: (host: string) => boolean = () => false
   let hostCount = 0
@@ -824,9 +826,19 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       return
     }
     if (!control) {
+      // A control bind that cannot succeed will never succeed on its own; three
+      // tries is enough to ride out a listener that is still closing.
+      if (controlAttempts >= 3) return
       repairing = true
       void openControl()
+        .then((ok) => {
+          controlAttempts = ok ? 0 : controlAttempts + 1
+          if (!ok && controlAttempts >= 3) {
+            o.log.warn('control', 'giving up on the control listener; restart OpenCode to bind it again')
+          }
+        })
         .catch((err: unknown) => {
+          controlAttempts += 1
           o.log.warn('control', `rebind failed: ${(err as Error).message}`)
         })
         .finally(() => {
@@ -967,6 +979,15 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     generation = readGeneration()
     recomputeHosts()
     o.log.info('lane', `start: ${hostCount} bypass host(s), generation ${generation ?? 'none'}`)
+
+    // Another OpenCode server may already own the ports. Check before binding so
+    // this copy never writes a bind error it is not responsible for.
+    if ((await portTaken(PROXY_PORT)) && (await portTaken(CONTROL_PORT))) {
+      passive = true
+      lnState = 'bypass'
+      o.log.info('lane', 'another cooly lane owns the ports; standing down')
+      return
+    }
 
     const bound = await bindProxy('start')
     // Unload can land while the bind is in flight; the socket must not outlive it.
