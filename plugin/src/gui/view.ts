@@ -396,6 +396,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
     const state = health.state ?? 'unknown'
     const failing = (health.failures ?? 0) >= 3
     const direct = state === 'bypass' || health.mode === 'bypass'
+    laneSwitch.textContent = direct ? 'Turn on' : 'Turn off'
     paintBadge(failing ? 'failing' : direct ? 'direct' : state, failing ? 'bad' : direct ? 'warn' : 'ok')
 
     add(
@@ -536,7 +537,17 @@ export function mountPanel(use: UseProxy): HTMLElement {
     messageLine.textContent = busy ? 'working…' : message
   }
 
+  const laneSwitch = action(
+    'Turn off',
+    'Turn the lane off or on. Off lets traffic go straight out and keeps the lane loaded; on sends it through the tunnel again.',
+    () => {
+      const stopped = health.state === 'bypass' || health.mode === 'bypass'
+      void post(use, { action: stopped ? 'resume_now' : 'stop_lane' })
+    },
+  )
+
   actions.append(
+    laneSwitch,
     action(
       'Rotate',
       'Ask WARP for a new address now. Open replies are cut and picked up again automatically.',
@@ -547,18 +558,12 @@ export function mountPanel(use: UseProxy): HTMLElement {
       'Check the local listener and WARP, and start whatever is missing again. It does not rotate the address.',
       () => void post(use, { action: 'repair_everything' }),
     ),
-    action('Direct', 'Stop using the proxy and let traffic go straight out. The lane stays loaded and can be resumed.', () =>
-      void post(use, { action: 'stop_lane' }),
-    ),
-    action('Resume', 'Turn the proxy back on after Direct. Nothing else changes.', () =>
-      void post(use, { action: 'resume_now' }),
-    ),
     action('Clear list', 'Forget the addresses that were marked bad, so they may be tried again.', () =>
       void post(use, { action: 'clear_blacklist' }),
     ),
     action(
       'Diagnostics',
-      'Copy a full report of the lane, the machine and its settings, ready to paste into a bug report.',
+      'Copy a report of the lane state, the settings, the file paths and the saved address list, ready for a bug report.',
       () => {
         const live = use()
         if (live.status !== 'active' || !live.value) return
@@ -578,7 +583,7 @@ export function mountPanel(use: UseProxy): HTMLElement {
           })
       },
     ),
-    action('Copy log', 'Copy every line the lane keeps, not only the visible few.', () => {
+    action('Copy log', 'Copy the end of the lane log to the clipboard. The box above shows only the last few lines.', () => {
       if (logText === '') return
       void navigator.clipboard?.writeText(logText)
       message = 'log copied'
