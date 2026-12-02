@@ -39,6 +39,10 @@ const PROBE_HOST = 'api.opencode.ai'
 const PROBE_PATH = '/'
 const ROTATION_FAIL_COOLDOWN_MS = 180_000
 const ROTATION_MIN_GAP_MS = 15_000
+const WALL_RETRY_MS = 30_000
+const WALL_RETRY_LIMIT = 3
+/** The probe refreshes this cache, so the gate must outlive one probe interval. */
+const STRICT_READBACK_MAX_AGE_MS = PROBE_INTERVAL_MS + 5_000
 const STREAM_DEFER_MS = 20_000
 const STREAM_DEFER_CAP_MS = 300_000
 const REPAIR_BUDGET_MS = 30_000
@@ -203,6 +207,8 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   let failures = 0
   let rotation: Rotation = { source: null, state: 'idle', last_at: null, result: null, cooldown_until: null }
   let rotationCount = 0
+  /** Wall-triggered attempts since the last fresh block; capped so a dead wall cannot spin. */
+  let wallRetries = 0
   let lastRotationAt = 0
   let deferSince = 0
   /** Set only when bypass came from a failure, so auto-repair may retry it. */
@@ -471,7 +477,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if (cached !== null && cached.status === 'connected') {
       const age = Date.now() - Date.parse(cached.readback_at)
       // A stale "connected" is not evidence; the tunnel may have dropped since.
-      if (Number.isFinite(age) && age <= 15_000) return null
+      if (Number.isFinite(age) && age <= STRICT_READBACK_MAX_AGE_MS) return null
     }
     return 'strict: no confirmed WARP connection'
   }
@@ -607,7 +613,9 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const holdsRotation = (source: RotationSource): string | null => {
     if (source === 'manual') return null
     if (guard.pauseActive()) return `paused until ${guard.pauseUntil()}`
-    if (rotation.cooldown_until !== null && Date.now() < Date.parse(rotation.cooldown_until)) {
+    // A wall is proof the current egress is dead. The failure cooldown protects
+    // the timer from hammering WARP, but must not keep walled chats waiting.
+    if (source !== 'wall' && rotation.cooldown_until !== null && Date.now() < Date.parse(rotation.cooldown_until)) {
       return `cooldown until ${rotation.cooldown_until}`
     }
     if (Date.now() - lastRotationAt < ROTATION_MIN_GAP_MS) return 'a rotation just ran'
@@ -630,8 +638,19 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     if (due.length === 0) return
     for (const sessionID of due) {
       void resume(sessionID).then(
-        (ok) => o.log.info('resume', `${sessionID} ${ok ? 'continued' : 'refused'}`),
-        (err: unknown) => o.log.warn('resume', `${sessionID} failed: ${(err as Error).message}`),
+        (ok) => {
+          if (ok) {
+            o.log.info('resume', `${sessionID} continued`)
+            return
+          }
+          // A refusal is not proof the chat is gone; keep it for a later block.
+          guard.pending.add([sessionID])
+          o.log.warn('resume', `${sessionID} refused; it stays waiting`)
+        },
+        (err: unknown) => {
+          guard.pending.add([sessionID])
+          o.log.warn('resume', `${sessionID} failed: ${(err as Error).message}; it stays waiting`)
+        },
       )
     }
   }
@@ -639,13 +658,16 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const startRotation = (source: RotationSource) => {
     if (stopped) return
     if (rotating) return
-    // A manual rotation supersedes any deferred one, whatever asked for it.
-    if (source === 'manual' && deferTimer !== null) {
+    // A manual or wall rotation supersedes any deferred one, whatever asked for it.
+    if (source !== 'timer' && deferTimer !== null) {
       clearTimeout(deferTimer)
       deferTimer = null
       deferSince = 0
     }
-    if (wallLog !== null && wallLog.fresh() && source !== 'manual' && deferRotation(source)) return
+    // Only the timer waits out a live stream. A wall is detected because the
+    // host just wrote, so deferring it would always delay the rotation that the
+    // wall itself asked for.
+    if (wallLog !== null && wallLog.fresh() && source === 'timer' && deferRotation(source)) return
     const held = holdsRotation(source)
     if (held !== null) {
       // A held rotation ends the deferral chain; a later wall must start fresh.
@@ -672,6 +694,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
           if (outcome.previous !== null) guard.blacklist.add(outcome.previous)
           guard.noteFresh(outcome.prefix)
           rotationCount++
+          wallRetries = 0
           changes.end(changeId, 'ok')
           rotation = {
             source,
@@ -684,6 +707,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
           resumePending()
         } else {
           changes.end(changeId, 'failed', outcome.result)
+          if (source === 'wall') wallRetries++
           rotation = {
             source,
             state: 'idle',
@@ -695,6 +719,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         }
       } catch (err) {
         changes.end(changeId, 'failed', (err as Error).message)
+        if (source === 'wall') wallRetries++
         rotation = {
           source,
           state: 'idle',
@@ -706,6 +731,26 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
       } finally {
         rotating = false
         persist()
+        // A walled chat still has no fresh block, and the host may never write the
+        // wall line again. Retry on our own, a bounded number of times.
+        if (
+          source === 'wall' &&
+          !stopped &&
+          wallRetries < WALL_RETRY_LIMIT &&
+          rotation.result !== 'fresh' &&
+          settings.auto_resume &&
+          resume !== undefined &&
+          deferTimer === null &&
+          !guard.pauseActive() &&
+          guard.pending.count() > 0
+        ) {
+          o.log.info('guard', `rotation wall: retrying in ${WALL_RETRY_MS / 1000}s`)
+          deferTimer = setTimeout(() => {
+            deferTimer = null
+            startRotation('wall')
+          }, WALL_RETRY_MS)
+          deferTimer.unref()
+        }
       }
     })()
   }
@@ -728,8 +773,10 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
   const probeOnce = async () => {
     const at = stamp()
     lastProbeAt = at
-    // Keeps the status cache warm for the strict gate and the issue list.
-    void warp.status()
+    // The strict gate reads this cache, so finish the readback before the probe
+    // asks; otherwise the probe races its own status read and can be refused.
+    await warp.status(true)
+    if (stopped) return
     if (!proxy) {
       lastProbe = { result: 'proxy_down', status: null, latency_ms: null, body: '' }
       failures++
@@ -741,13 +788,19 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
     lastProbe = answer
     let sawWall = false
     if (answer.status !== null) {
-      lastSuccess = stamp()
-      failures = 0
       const verdict = guard.classify(answer.status, answer.body)
       if (verdict === 'wall') {
         sawWall = true
+        wallRetries = 0
         o.log.warn('guard', `probe wall ${answer.status}`)
         startRotation('wall')
+      }
+      // A 5xx comes from the lane or the tunnel, not from a provider answering.
+      if (answer.status < 500) {
+        lastSuccess = stamp()
+        failures = 0
+      } else {
+        failures++
       }
       if (settings.verbose_logs) o.log.info('lane', `probe ${answer.status} ${answer.latency_ms ?? -1}ms`)
     } else {
@@ -761,6 +814,7 @@ export function createLane(o: LaneOptions): LaneHandle & LaneController {
         // The probe may already have counted this wall; do not strike twice.
         const hold = sawWall ? { hold: false, reason: '' } : guard.noteWall({ status: null, free: scan.free })
         o.log.warn('guard', `wall in the host log${hold.hold ? `: ${hold.reason}` : ''}`)
+        wallRetries = 0
         startRotation('wall')
       }
     }

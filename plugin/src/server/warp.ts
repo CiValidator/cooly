@@ -17,6 +17,8 @@ export interface Egress {
   ip: string | null
   prefix: string | null
   warp: boolean
+  /** True when the trace answered, even if it carried no IPv6 address. */
+  ok: boolean
   at: string
 }
 
@@ -202,7 +204,7 @@ function parseTrace(body: string, at: string): Egress {
       break
     }
   }
-  return { ip, prefix, warp: values.get('warp') === 'on', at }
+  return { ip, prefix, warp: values.get('warp') === 'on', ok: true, at }
 }
 
 function programFiles(): string[] {
@@ -343,7 +345,7 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
 
   const egress = async (): Promise<Egress> => {
     const at = stamp()
-    const empty: Egress = { ip: null, prefix: null, warp: false, at }
+    const empty: Egress = { ip: null, prefix: null, warp: false, ok: false, at }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TRACE_TIMEOUT_MS)
     try {
@@ -351,8 +353,12 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
       if (!res.ok) return empty
       const body = await res.text()
       const answer = parseTrace(body, at)
-      lastEgress = answer
-      if (answer.prefix !== null) lastPrefix = answer.prefix
+      // A trace outside the tunnel is not this machine's WARP egress, so it must
+      // not become the prefix a rotation compares against.
+      if (answer.warp) {
+        lastEgress = answer
+        if (answer.prefix !== null) lastPrefix = answer.prefix
+      }
       return answer
     } catch {
       return empty
@@ -366,7 +372,8 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
       return { ok: false, result: 'down', prefix: null, previous: null, attempts: 0 }
     }
     const avoid = new Set((options.avoid ?? []).filter((value) => value !== ''))
-    const previous = options.previous ?? lastEgress?.prefix ?? (await egress()).prefix ?? null
+    const started = await egress()
+    const previous = options.previous ?? lastEgress?.prefix ?? (started.warp ? started.prefix : null)
     if (previous !== null) avoid.add(previous)
 
     // A rotation must start from a live tunnel; otherwise every readback lies.
@@ -388,7 +395,8 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
         // Never leave the machine disconnected just because a readback lagged.
         log.warn('warp', `rotation ${attempts}: disconnect not confirmed, reconnecting`)
         await connectWithin(ROTATE_TIMEOUT_MS)
-        sawPrefix = (await egress()).prefix ?? sawPrefix
+        const back = await egress()
+        if (back.ok && back.warp && back.prefix !== null) sawPrefix = back.prefix
         continue
       }
       await delay(SETTLE_MS)
@@ -399,12 +407,14 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
       for (let probe = 0; probe < PROBE_TRIES; probe++) {
         await delay(PROBE_GAP_MS)
         const live = (await status(true)).status === 'connected'
-        const seen = (await egress()).prefix
-        if (seen !== null) sawPrefix = seen
-        if (!live || seen === null) continue
-        if (!avoid.has(seen)) {
-          log.info('warp', `rotation ${attempts}: fresh ${seen}`)
-          return { ok: true, result: 'fresh', prefix: seen, previous, attempts }
+        const seen = await egress()
+        // A trace outside the tunnel says nothing about the /64 the provider
+        // sees, so only a `warp=on` answer may confirm a fresh block.
+        if (!seen.ok || !seen.warp || seen.prefix === null) continue
+        sawPrefix = seen.prefix
+        if (live && !avoid.has(seen.prefix)) {
+          log.info('warp', `rotation ${attempts}: fresh ${seen.prefix}`)
+          return { ok: true, result: 'fresh', prefix: seen.prefix, previous, attempts }
         }
       }
     }
@@ -415,17 +425,18 @@ export function createWarp(o: { cliPath: string; log: Logger; traceUrl?: string 
       // is what keeps a rotation from ending with the machine offline.
       if (await connectWithin(ROTATE_TIMEOUT_MS)) {
         await delay(SETTLE_MS)
-        const seen = (await egress()).prefix
-        if (seen !== null && !avoid.has(seen)) {
-          log.info('warp', `rotation recovered a fresh ${seen} after ${attempts} attempt(s)`)
-          return { ok: true, result: 'fresh', prefix: seen, previous, attempts }
+        const seen = await egress()
+        if (seen.ok && seen.warp && seen.prefix !== null && !avoid.has(seen.prefix)) {
+          log.info('warp', `rotation recovered a fresh ${seen.prefix} after ${attempts} attempt(s)`)
+          return { ok: true, result: 'fresh', prefix: seen.prefix, previous, attempts }
         }
-        if (seen !== null) sawPrefix = seen
+        if (seen.ok && seen.warp && seen.prefix !== null) sawPrefix = seen.prefix
         return { ok: false, result: 'reused', prefix: sawPrefix, previous, attempts }
       }
       return { ok: false, result: 'down', prefix: sawPrefix, previous, attempts }
     }
     if (sawPrefix === null) {
+      log.warn('warp', `rotation: trace showed no WARP /64 after ${attempts} attempt(s)`)
       return { ok: false, result: 'unreachable', prefix: null, previous, attempts }
     }
     return { ok: false, result: 'reused', prefix: sawPrefix, previous, attempts }

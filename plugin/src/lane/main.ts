@@ -40,27 +40,30 @@ let held = false
 
 type Prompt = (input: { sessionID: string; text: string }) => unknown
 
-function promptOf(ctx: unknown): Prompt | undefined {
+/** The host exposes the session API on the context or, in older 1.x builds, under `client`. */
+function promptOf(ctx: unknown): { prompt: Prompt; owner: unknown } | undefined {
   if (typeof ctx !== 'object' || ctx === null) return undefined
-  const client = (ctx as { client?: unknown }).client
-  if (typeof client !== 'object' || client === null) return undefined
-  const session = (client as { session?: unknown }).session
+  let session = (ctx as { session?: unknown }).session
+  if (typeof session !== 'object' || session === null) {
+    const client = (ctx as { client?: unknown }).client
+    if (typeof client !== 'object' || client === null) return undefined
+    session = (client as { session?: unknown }).session
+  }
   if (typeof session !== 'object' || session === null) return undefined
   const prompt = (session as { prompt?: unknown }).prompt
-  return typeof prompt === 'function' ? (prompt as Prompt) : undefined
+  return typeof prompt === 'function' ? { prompt: prompt as Prompt, owner: session } : undefined
 }
 
 /**
- * The only supported way to continue a chat is the host's own client. When the
- * context does not expose one, resuming stays a manual action rather than
+ * The only supported way to continue a chat is the host's own session API. When
+ * the context does not expose one, resuming stays a manual action rather than
  * spawning a second CLI the launcher's journal would never know about.
  */
 function resumeChannel(ctx: unknown): ((sessionID: string) => Promise<boolean>) | undefined {
-  const prompt = promptOf(ctx)
-  if (prompt === undefined) return undefined
-  const client = (ctx as { client: { session: unknown } }).client
+  const found = promptOf(ctx)
+  if (found === undefined) return undefined
   return async (sessionID: string) => {
-    await prompt.call(client.session, { sessionID, text: 'continue' })
+    await found.prompt.call(found.owner, { sessionID, text: 'continue' })
     return true
   }
 }
